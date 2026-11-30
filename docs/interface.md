@@ -1,0 +1,191 @@
+# 联调接口契约（INTERFACE）
+
+版本：v0.1 · 2026-11-30 · 草案由 Agent 侧（B）起草，内核侧（A）评审确认后冻结。
+本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
+A 不改 `agent/` 与 `tests/contract/`。**
+
+## 0. 传输层
+
+| 项 | 约定 |
+| --- | --- |
+| 协议 | HTTP/1.1，JSON body（UTF-8） |
+| 正式地址 | Unix socket：`/run/ace/policy.sock` |
+| 开发回退 | TCP：`http://127.0.0.1:8718`（仅本地调试） |
+| 超时 | 客户端读超时 5 s；`apply` 内部最长阻塞 3 s，超时返回 `E_BUSY` |
+| 日志 | policy_service 自身日志写 `/var/log/ace/policy_service.log`，不混入 Agent 日志 |
+
+## 1. 执行契约
+
+### GET /policies
+
+返回可用策略列表。`params_schema` 为 JSON Schema（允许为空对象）。
+
+```json
+[
+  {"name": "scx_simple", "version": "1.0", "switch_cost_ms": 500, "params_schema": {}},
+  {"name": "scx_rusty",  "version": "1.0", "switch_cost_ms": 300, "params_schema": {}},
+  {"name": "scx_lavd",   "version": "1.0", "switch_cost_ms": 400, "params_schema": {}},
+  {"name": "scx_bpfland","version": "1.0", "switch_cost_ms": 350, "params_schema": {}},
+  {"name": "scx_ace",    "version": "0.1", "switch_cost_ms": 450, "params_schema": {}}
+]
+```
+
+### POST /apply
+
+请求：
+
+```json
+{"policy": "scx_rusty", "params": {}}
+```
+
+成功响应：
+
+```json
+{"ok": true, "ops": "scx_rusty", "switch_ms": 312, "state": "enabled"}
+```
+
+失败响应（HTTP 状态码仍为 200，错误在 body 中结构化返回）：
+
+```json
+{"ok": false, "error": {"code": "E_LOAD_FAIL", "message": "sched_ext attach failed: -16"}}
+```
+
+### GET /status
+
+```json
+{"state": "enabled", "ops": "scx_rusty", "uptime_ms": 12000, "fallback": false}
+```
+
+`state` ∈ `disabled | enabling | enabled | disabling`。
+`fallback=true` 表示内核 watchdog 已踢掉调度器，Agent 必须立即重决策（进入降级模式）。
+
+### POST /unload
+
+```json
+{"ok": true, "state": "disabled"}
+```
+
+### 错误码（必须结构化，禁止返回裸字符串）
+
+| code | 含义 | Agent 侧动作 |
+| --- | --- | --- |
+| `E_NOT_SUPPORTED` | 内核无 sched_ext / 无 BTF | 进入降级模式（仅 cgroup 管控），记录原因 |
+| `E_LOAD_FAIL` | scx 加载失败 | 回滚到上一策略，记录并降级候选 |
+| `E_BUSY` | 正在切换或忙 | 本窗口不重试，下个窗口再判 |
+| `E_PARAM` | 策略名或参数非法 | 不重试，修正配置 |
+| `E_UNKNOWN` | 未分类错误 | 按 `E_LOAD_FAIL` 处理并记日志 |
+
+### 四条硬约定（比字段更重要）
+
+1. **apply 幂等**：同 `policy` + 同参数（规范化 JSON 后哈希）且当前已 enabled，直接返回
+   `{"ok": true, "switch_ms": 0, "state": "enabled"}`，不重复加载。否则决策循环抖动会连发切换。
+2. **切换异步**：`switch_ms` 通常 100–800 ms，期间 `state` 为 `enabling/disabling`。
+   Agent 采集器在这段时间**丢弃样本**（见 §4），否则 p99 被切换抖动污染。
+3. **失败可回滚**：`apply` 失败后 policy_service 必须恢复切换前策略，或回到 `disabled`；
+   `/status` 必须如实反映最终状态。
+4. **watchdog 可观测**：scx watchdog 踢掉调度器后，`/status.fallback` 置 `true`，
+   且该状态保持到下一次成功 `apply` 或 `unload`。
+
+### 时序
+
+```
+Agent                          policy_service                kernel
+  │ GET /status                     │                          │
+  │────────────────────────────────►│                          │
+  │   state=enabled, fallback=false │                          │
+  │◄────────────────────────────────│                          │
+  │ POST /apply {scx_rusty}         │                          │
+  │────────────────────────────────►│ attach/detach scx ops    │
+  │                                 │─────────────────────────►│
+  │                                 │   state=enabling         │
+  │                                 │◄─────────────────────────│
+  │        (100–800 ms)             │                          │
+  │  ← 此期间 Agent 丢弃观测样本     │   state=enabled          │
+  │◄────────────────────────────────│                          │
+  │ {ok:true, switch_ms:312}        │                          │
+```
+
+## 2. 观测契约
+
+A 侧 eBPF 采集器输出 **1 Hz JSON Lines**，默认落盘 `/var/lib/ace/observations.jsonl`，
+Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本号。
+
+```json
+{"ts": 1796000000123, "window_ms": 1000, "util": 0.72, "nr_running": 3.1,
+ "runq_p99_us": 820, "wakeup_rate": 1200, "ctx_switch_rate": 9800,
+ "psi_cpu_some": 0.34, "psi_io_some": 0.05,
+ "cgroups": [{"name": "web", "weight": 100, "usage_us": 740000}]}
+```
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `ts` | int | 窗口结束时刻，epoch 毫秒（同一台机器用 `CLOCK_MONOTONIC` 换算，见 §4） |
+| `window_ms` | int | 聚合窗口长度，固定 1000 |
+| `util` | float [0,1] | 窗口内 CPU 利用率 |
+| `nr_running` | float | 平均可运行任务数 |
+| `runq_p99_us` | float | runnable latency（唤醒到首次运行）p99，微秒 |
+| `wakeup_rate` | float | 每秒唤醒次数 |
+| `ctx_switch_rate` | float | 每秒上下文切换次数 |
+| `psi_cpu_some` | float [0,1] | `/proc/pressure/cpu` 的 some avg10 |
+| `psi_io_some` | float [0,1] | `/proc/pressure/io` 的 some avg10 |
+| `cgroups` | array | 受管 cgroup 的 `cpu.weight` 与 `usage_us` |
+
+## 3. 决策日志（B 侧产出，C 侧只读消费）
+
+`results/decisions.jsonl`，每次实际切换或状态变化写一行：
+
+```json
+{"ts": 1796000005123, "trigger": "router",
+ "load_class_from": "latency", "load_class_to": "throughput",
+ "policy_from": "scx_lavd", "policy_to": "scx_rusty", "reason": "util=0.91 nr_running=6.3",
+ "confidence": 0.87, "confirm_windows": 2, "dwell_ms": 3200,
+ "apply": {"ok": true, "switch_ms": 312}, "fallback": false,
+ "degraded": false, "features": {"util": 0.91, "nr_running": 6.3, "runq_p99_us": 700,
+ "wakeup_rate": 1400, "ctx_switch_rate": 10500, "psi_cpu_some": 0.61, "psi_io_some": 0.04}}
+```
+
+`trigger` ∈ `router | fallback | degraded | manual`。回放只依赖本文件 + 路由配置，
+不需要内核与观测数据，因此答辩时可离线重演每一次决策。
+
+## 4. 联调对齐（写进文档就是“可验证性”证据）
+
+1. **时间基准统一**：同一台机器上，观测 `ts` 与决策 `ts` 都用 `CLOCK_MONOTONIC` 换算的
+   epoch 毫秒（进程启动时记录 `time.time_ns()` 与 `clock_gettime(CLOCK_MONOTONIC)` 的差值）。
+   跨机器对齐一定会错几十毫秒，正好落在 p99 尺度上，禁止。
+2. **字段对得上**：`decisions.jsonl` 的 `policy_to`、`apply.switch_ms` 必须能与
+   `/status` 的 `ops`、`state`、`fallback` 一一对应，否则无法证明
+   “p99 变好是因为切到了 scx_rusty，而不是切换前 300 ms 的抖动”。
+3. **切换窗口样本丢弃**：Agent 在 `enabling/disabling` 期间不消费观测样本；
+   A 侧无需特殊处理，但**不得**在切换窗口内做性能统计。
+
+## 5. 版本与变更流程
+
+- 本契约 `v0.1`：2026-11-30 由 B 起草，A 在 24 h 内确认或改。
+- 每周最多冻结一次版本号（v0.2、v0.3…），变更走 PR，向后兼容一个版本。
+- 任一方改字段必须同步改 `tests/contract/`；契约测试不绿，A 的 loader 不算“做完”。
+
+## 6. 契约测试（门禁）
+
+`tests/contract/test_backend.py` 是同一套用例，两个后端都能跑：
+
+```bash
+# Mock（默认，离线，CI 用）
+python3 -m unittest tests.contract.test_backend -v
+
+# 真实 policy_service
+ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_backend -v
+```
+
+覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
+切换期间状态、fallback 透传。
+
+## 7. 联调节奏
+
+| 天 | 交付 | 门禁 |
+| --- | --- | --- |
+| D1 | 本文档 v0.1 发 A | A 24 h 内确认 |
+| D2 | A 交付 policy_service **mock**（sleep 300 ms 返回 ok） | B 当天跑通完整闭环 |
+| D4 | A 交付环境契约（Dockerfile + run-dev.sh + env-check.sh） | `agentctl run --profile l1` 在容器内跑通 |
+| D7 | 真实 `apply(scx_simple)` 上线 | 契约测试对真实后端全绿 |
+
+每 3 天一次 30 分钟联调，固定议题：接口是否变更、错误码是否够用、数据字段是否缺。

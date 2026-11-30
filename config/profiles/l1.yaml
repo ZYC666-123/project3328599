@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# L1 — 功能闭环：Docker / 宿主 Ubuntu 26.04（7.0 内核）
+# 容器内 scx 可真实加载；但在容器里出的性能数字只作趋势参考（见 docs/methodology.md）。
+mode: l1
+cpuset: "0-15"
+
+backend:
+  kind: mock            # 联调时改成 unix + address
+  mock_switch_ms: 300
+  # address: unix:///run/ace/policy.sock
+  timeout_s: 5.0
+
+observer:
+  kind: simulated       # 联调时改成 jsonl + path
+  seed: 7
+  # path: /var/lib/ace/observations.jsonl
+
+loop:
+  interval_ms: 1000
+
+router:
+  min_dwell_ms: 2500
+  confirm_windows: 2
+  throughput_min_running: 3.0
+  latency_max_util: 0.80
+  hysteresis:
+    latency_enter_us: 2500
+    latency_exit_us: 1500
+    throughput_enter_util: 0.85
+    throughput_exit_util: 0.75
+    idle_enter_util: 0.10
+    idle_exit_util: 0.20
+  policy_map:
+    latency: scx_lavd
+    throughput: scx_rusty
+    mixed: scx_bpfland
+    idle: scx_simple
+
+paths:
+  decisions: results/decisions.jsonl

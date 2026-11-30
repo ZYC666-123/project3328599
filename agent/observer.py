@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Observation sources: synthetic for L1 demos, JSONL tail for real eBPF data."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import time
+from pathlib import Path
+from typing import Protocol
+
+from .models import Observation
+
+
+class Observer(Protocol):
+    def next_observation(self) -> Observation | None: ...
+
+
+# (phase, number of 1 s windows)
+_PHASE_PLAN = (
+    ("idle", 5),
+    ("latency", 6),
+    ("throughput", 8),
+    ("mixed", 5),
+    ("idle", 4),
+)
+
+
+class SimulatedObserver:
+    """Deterministic synthetic load: idle → latency → throughput → mixed → idle."""
+
+    def __init__(self, start_ts: int | None = None, seed: int = 7):
+        self._rng = random.Random(seed)
+        self._step = 0
+        self._base_ts = start_ts if start_ts is not None else int(time.time() * 1000)
+
+    def _phase(self) -> str:
+        cycle = sum(count for _, count in _PHASE_PLAN)
+        position = self._step % cycle
+        boundary = 0
+        for name, count in _PHASE_PLAN:
+            boundary += count
+            if position < boundary:
+                return name
+        return "mixed"
+
+    def next_observation(self) -> Observation:
+        phase = self._phase()
+        ts = self._base_ts + self._step * 1000
+        self._step += 1
+        rng = self._rng
+
+        if phase == "idle":
+            util = rng.uniform(0.04, 0.10)
+            nr_running = rng.uniform(0.5, 1.5)
+            runq_p99_us = rng.uniform(200, 900)
+        elif phase == "latency":
+            util = rng.uniform(0.28, 0.45)
+            nr_running = rng.uniform(1.5, 3.0)
+            runq_p99_us = rng.uniform(3000, 6500)
+        elif phase == "throughput":
+            util = rng.uniform(0.88, 0.97)
+            nr_running = rng.uniform(5.0, 8.0)
+            runq_p99_us = rng.uniform(700, 1600)
+        else:
+            util = rng.uniform(0.50, 0.68)
+            nr_running = rng.uniform(3.0, 4.5)
+            runq_p99_us = rng.uniform(1000, 1900)
+
+        return Observation(
+            ts=ts,
+            util=round(util, 3),
+            nr_running=round(nr_running, 2),
+            runq_p99_us=round(runq_p99_us, 1),
+            wakeup_rate=round(400 + util * 1800 + rng.uniform(-50, 50), 1),
+            ctx_switch_rate=round(6000 + util * 6000 + rng.uniform(-200, 200), 1),
+            psi_cpu_some=round(min(1.0, util * 0.8 + rng.uniform(0, 0.05)), 3),
+            psi_io_some=round(rng.uniform(0.02, 0.08), 3),
+        )
+
+
+class JsonlObserver:
+    """Tails a 1 Hz JSONL file written by the kernel-side eBPF collector."""
+
+    def __init__(self, path: str | Path):
+        self._path = Path(path)
+        self._offset = 0
+        self._buffer = b""
+
+    def next_observation(self) -> Observation | None:
+        if not self._path.exists():
+            return None
+        with open(self._path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size < self._offset:
+                self._offset = 0
+                self._buffer = b""
+            handle.seek(self._offset)
+            chunk = handle.read()
+            self._offset += len(chunk)
+        if not chunk:
+            return None
+        self._buffer += chunk
+        lines = self._buffer.split(b"\n")
+        self._buffer = lines.pop()
+        latest: Observation | None = None
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                latest = Observation.from_dict(json.loads(line))
+            except (ValueError, json.JSONDecodeError, KeyError):
+                continue
+        return latest
+
+
+def observer_from_spec(kind: str, path: str | None = None, seed: int = 7) -> Observer:
+    if kind == "simulated":
+        return SimulatedObserver(seed=seed)
+    if kind == "jsonl":
+        if not path:
+            raise ValueError("jsonl observer requires a path")
+        return JsonlObserver(path)
+    raise ValueError(f"unknown observer kind: {kind}")

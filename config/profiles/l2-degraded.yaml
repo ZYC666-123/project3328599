@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# L2 — 官方环境冒烟（openEuler 24.03-SP3，OLK-6.6，无 sched_ext）。
+# 真机上把 backend 指向真实 policy_service：它会返回 E_NOT_SUPPORTED，Agent 自动降级。
+# 本文件默认用 mock_supported=false 在任意机器上复现同一条降级路径。
+mode: l2-degraded
+cpuset: "0-15"
+
+backend:
+  kind: mock
+  mock_supported: false
+  mock_switch_ms: 0
+  # kind: unix
+  # address: unix:///run/ace/policy.sock
+
+observer:
+  kind: simulated
+  seed: 11
+  # path: /var/lib/ace/observations.jsonl
+
+loop:
+  interval_ms: 1000
+
+router:
+  min_dwell_ms: 2500
+  confirm_windows: 2
+
+paths:
+  decisions: results/decisions-l2.jsonl

@@ -1,0 +1,11 @@
+# 三人小团队也写 CODEOWNERS，作用是防止误改。
+# 把下面的占位账号替换成各自的 GitHub 用户名。
+
+/agent/            @agent-owner
+/tests/            @agent-owner
+/kernel/           @kernel-owner
+/docker/           @kernel-owner
+/eval/             @eval-owner
+/config/profiles/  @agent-owner
+/docs/             @docs-owner
+/README.md         @docs-owner

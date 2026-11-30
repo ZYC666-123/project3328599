@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# 实验产物：只提交摘要 JSON 与图表
+results/*.bin
+results/*.qcow2
+results/*.jsonl
+results/*.log
+*.qcow2
+*.img
+
+# 环境指纹可能包含主机名/MAC，按需脱敏后再提交
+env-fingerprint.json
+
+# 赛题 PDF 与官方资料不传公开仓库
+*.pdf
+
+# 发给 A 的临时打包产物（仅用于线下交换，不入库）
+swap(B)/
+swap(B).zip

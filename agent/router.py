@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Load classification and policy routing with hysteresis and minimum dwell."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+from .models import Observation
+
+
+class LoadClass(str, Enum):
+    IDLE = "idle"
+    LATENCY = "latency"
+    THROUGHPUT = "throughput"
+    MIXED = "mixed"
+
+
+_DEFAULT_POLICY_MAP = {
+    "latency": "scx_lavd",
+    "throughput": "scx_rusty",
+    "mixed": "scx_bpfland",
+    "idle": "scx_simple",
+}
+
+
+@dataclass
+class RouterConfig:
+    min_dwell_ms: int = 2500
+    confirm_windows: int = 2
+    throughput_min_running: float = 3.0
+    latency_max_util: float = 0.80
+    latency_enter_us: float = 2500.0
+    latency_exit_us: float = 1500.0
+    throughput_enter_util: float = 0.85
+    throughput_exit_util: float = 0.75
+    idle_enter_util: float = 0.10
+    idle_exit_util: float = 0.20
+    policy_map: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_POLICY_MAP))
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> "RouterConfig":
+        data = data or {}
+        hysteresis = data.get("hysteresis") or {}
+        config = cls(
+            min_dwell_ms=int(data.get("min_dwell_ms", cls.min_dwell_ms)),
+            confirm_windows=max(1, int(data.get("confirm_windows", cls.confirm_windows))),
+            throughput_min_running=float(
+                data.get("throughput_min_running", cls.throughput_min_running)
+            ),
+            latency_max_util=float(data.get("latency_max_util", cls.latency_max_util)),
+            latency_enter_us=float(hysteresis.get("latency_enter_us", cls.latency_enter_us)),
+            latency_exit_us=float(hysteresis.get("latency_exit_us", cls.latency_exit_us)),
+            throughput_enter_util=float(
+                hysteresis.get("throughput_enter_util", cls.throughput_enter_util)
+            ),
+            throughput_exit_util=float(
+                hysteresis.get("throughput_exit_util", cls.throughput_exit_util)
+            ),
+            idle_enter_util=float(hysteresis.get("idle_enter_util", cls.idle_enter_util)),
+            idle_exit_util=float(hysteresis.get("idle_exit_util", cls.idle_exit_util)),
+        )
+        policy_map = data.get("policy_map") or {}
+        if policy_map:
+            merged = dict(_DEFAULT_POLICY_MAP)
+            merged.update({str(key): str(value) for key, value in policy_map.items()})
+            config.policy_map = merged
+        return config
+
+
+@dataclass(frozen=True)
+class Decision:
+    from_class: LoadClass
+    load_class: LoadClass
+    policy: str
+    reason: str
+    confidence: float
+    confirm_windows: int
+    dwell_ms: int
+
+
+class Router:
+    """Rule state machine: classify → confirm N windows → respect min dwell → switch."""
+
+    def __init__(self, config: RouterConfig | None = None, current: LoadClass = LoadClass.MIXED):
+        self.config = config or RouterConfig()
+        self.current = current
+        self._pending: LoadClass | None = None
+        self._pending_count = 0
+        self._last_switch_ts: int | None = None
+        self._snapshot: tuple[LoadClass, int | None, LoadClass | None, int] | None = None
+
+    def classify(self, observation: Observation, current: LoadClass | None = None) -> LoadClass:
+        current = self.current if current is None else current
+        config = self.config
+
+        idle_threshold = (
+            config.idle_exit_util if current is LoadClass.IDLE else config.idle_enter_util
+        )
+        if observation.util < idle_threshold:
+            return LoadClass.IDLE
+
+        throughput_threshold = (
+            config.throughput_exit_util
+            if current is LoadClass.THROUGHPUT
+            else config.throughput_enter_util
+        )
+        if (
+            observation.util >= throughput_threshold
+            and observation.nr_running >= config.throughput_min_running
+        ):
+            return LoadClass.THROUGHPUT
+
+        latency_threshold = (
+            config.latency_exit_us
+            if current is LoadClass.LATENCY
+            else config.latency_enter_us
+        )
+        if observation.runq_p99_us >= latency_threshold and observation.util < config.latency_max_util:
+            return LoadClass.LATENCY
+
+        return LoadClass.MIXED
+
+    def decide(self, observation: Observation) -> Decision | None:
+        candidate = self.classify(observation)
+        if candidate is self.current:
+            self._pending = None
+            self._pending_count = 0
+            return None
+
+        if candidate is self._pending:
+            self._pending_count += 1
+        else:
+            self._pending = candidate
+            self._pending_count = 1
+
+        dwell_ms = (
+            observation.ts - self._last_switch_ts
+            if self._last_switch_ts is not None
+            else 10**9
+        )
+        if (
+            self._pending_count < self.config.confirm_windows
+            or dwell_ms < self.config.min_dwell_ms
+        ):
+            return None
+
+        decision = Decision(
+            from_class=self.current,
+            load_class=candidate,
+            policy=self.config.policy_map[candidate.value],
+            reason=(
+                f"util={observation.util:.2f} nr_running={observation.nr_running:.1f} "
+                f"runq_p99_us={observation.runq_p99_us:.0f}"
+            ),
+            confidence=self._confidence(candidate, observation),
+            confirm_windows=self._pending_count,
+            dwell_ms=dwell_ms,
+        )
+        self._snapshot = (self.current, self._last_switch_ts, self._pending, self._pending_count)
+        self.current = candidate
+        self._last_switch_ts = observation.ts
+        self._pending = None
+        self._pending_count = 0
+        return decision
+
+    def rollback(self) -> None:
+        """Undo the last decision when the backend failed to apply it.
+
+        The confirm counter is reset so a retry needs fresh evidence instead of
+        hammering a failing backend on the next window.
+        """
+        if self._snapshot is None:
+            return
+        self.current, self._last_switch_ts, _, _ = self._snapshot
+        self._pending = None
+        self._pending_count = 0
+        self._snapshot = None
+
+    def force_current(self, load_class: LoadClass) -> None:
+        """Replay only: pin router state to the recorded pre-decision class."""
+        self.current = load_class
+
+    def prime_pending(self, load_class: LoadClass, count: int) -> None:
+        """Replay only: restore the confirm-window count observed in the original run."""
+        self._pending = load_class
+        self._pending_count = max(0, count)
+
+    def reset(self) -> None:
+        self.current = LoadClass.MIXED
+        self._pending = None
+        self._pending_count = 0
+        self._last_switch_ts = None
+        self._snapshot = None
+
+    def _confidence(self, load_class: LoadClass, observation: Observation) -> float:
+        config = self.config
+        if load_class is LoadClass.IDLE:
+            base = max(config.idle_enter_util, 1e-6)
+            return round(min(1.0, max(0.0, (base - observation.util) / base)), 3)
+        if load_class is LoadClass.THROUGHPUT:
+            span = max(1.0 - config.throughput_enter_util, 1e-6)
+            margin = (observation.util - config.throughput_enter_util) / span
+            return round(0.6 + 0.4 * min(1.0, max(0.0, margin)), 3)
+        if load_class is LoadClass.LATENCY:
+            span = max(config.latency_enter_us, 1e-6)
+            margin = (observation.runq_p99_us - config.latency_enter_us) / span
+            return round(0.6 + 0.4 * min(1.0, max(0.0, margin)), 3)
+        return 0.5
