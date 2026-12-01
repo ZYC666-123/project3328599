@@ -69,7 +69,7 @@ A 不改 `agent/` 与 `tests/contract/`。**
 
 | code | 含义 | Agent 侧动作 |
 | --- | --- | --- |
-| `E_NOT_SUPPORTED` | 内核无 sched_ext / 无 BTF | 进入降级模式（仅 cgroup 管控），记录原因 |
+| `E_NOT_SUPPORTED` | 内核无 sched_ext / 无 BTF | 进入降级模式：停止 scx 切换、标记 degraded 并记录原因；cgroup 执行待补 |
 | `E_LOAD_FAIL` | scx 加载失败 | 回滚到上一策略，记录并降级候选 |
 | `E_BUSY` | 正在切换或忙 | 本窗口不重试，下个窗口再判 |
 | `E_PARAM` | 策略名或参数非法 | 不重试，修正配置 |

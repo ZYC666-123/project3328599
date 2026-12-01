@@ -23,3 +23,6 @@ env-fingerprint.json
 # 发给 A 的临时打包产物（仅用于线下交换，不入库）
 swap(B)/
 swap(B).zip
+
+# 不上传的个人阅读文档
+docs/manual-testing.md

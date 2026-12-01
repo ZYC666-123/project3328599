@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# L2 — 官方环境冒烟（openEuler 24.03-SP3，OLK-6.6，无 sched_ext）。
+# L2-stock — 官方默认内核兼容（openEuler 24.03-SP3，OLK-6.6，无 sched_ext）。
+# 6.6 是兼容选项，不是硬门槛；6.12 主环境走 sched_ext 正常路径。
 # 真机上把 backend 指向真实 policy_service：它会返回 E_NOT_SUPPORTED，Agent 自动降级。
 # 本文件默认用 mock_supported=false 在任意机器上复现同一条降级路径。
 mode: l2-degraded

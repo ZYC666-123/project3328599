@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# 吞吐满载处置：取窗口 → 统计 → 确认策略可用 → 切 scx_rusty → 记录状态
+name: handle_throughput_load
+description: 当 util >= 0.85、可运行任务 >= 3 且 scx_rusty 可用时，切到吞吐优先策略
+stop_on_error: true
+steps:
+  - id: observe
+    tool: observe.window
+  - id: stats
+    tool: eval.window_stats
+    args:
+      window: 10
+  - id: has
+    tool: policy.has
+    args:
+      policy: scx_rusty
+  - id: apply
+    tool: act.apply
+    when: 'steps.observe.result.util >= 0.85 and steps.observe.result.nr_running >= 3 and steps.has.result.available'
+    args:
+      policy: scx_rusty
+  - id: status
+    tool: policy.status

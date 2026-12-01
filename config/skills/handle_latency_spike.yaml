@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# 延迟尖峰处置：取窗口 → 统计 → 确认策略可用 → 切 scx_lavd → 记录状态
+name: handle_latency_spike
+description: 当观测窗口 runnable p99 超过 2500 us 且 scx_lavd 可用时，切到延迟优先策略
+stop_on_error: true
+steps:
+  - id: observe
+    tool: observe.window
+  - id: stats
+    tool: eval.window_stats
+    args:
+      window: 10
+  - id: has
+    tool: policy.has
+    args:
+      policy: scx_lavd
+  - id: apply
+    tool: act.apply
+    when: 'steps.observe.result.runq_p99_us >= 2500 and steps.has.result.available'
+    args:
+      policy: scx_lavd
+  - id: status
+    tool: policy.status

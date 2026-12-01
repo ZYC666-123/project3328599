@@ -19,6 +19,8 @@ from .profile import (
     observer_from_profile,
     router_from_profile,
 )
+from .skills import SkillError, find_skill, load_skills, run_skill
+from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -50,6 +52,28 @@ def _parser() -> argparse.ArgumentParser:
     replay_cmd = sub.add_parser("replay", help="replay decisions.jsonl through the router")
     replay_cmd.add_argument("path")
     replay_cmd.add_argument("--profile", required=True)
+
+    tools_cmd = sub.add_parser("tools", help="inspect the standardised tool registry")
+    tools_sub = tools_cmd.add_subparsers(dest="action", required=True)
+    tools_list = tools_sub.add_parser("list", help="list tools by group")
+    tools_list.add_argument("--group", choices=TOOL_GROUPS)
+    tools_list.add_argument("--json", action="store_true")
+    tools_show = tools_sub.add_parser("show", help="print one tool contract")
+    tools_show.add_argument("name")
+
+    skill_cmd = sub.add_parser("skill", help="list, inspect or run YAML skills")
+    skill_sub = skill_cmd.add_subparsers(dest="action", required=True)
+    skill_list = skill_sub.add_parser("list", help="list skills in a directory")
+    skill_list.add_argument("--dir", default="config/skills")
+    skill_show = skill_sub.add_parser("show", help="print one skill definition")
+    skill_show.add_argument("name")
+    skill_show.add_argument("--dir", default="config/skills")
+    skill_run = skill_sub.add_parser("run", help="execute a skill once")
+    skill_run.add_argument("name")
+    skill_run.add_argument("--profile", required=True)
+    skill_run.add_argument("--dir", default="config/skills")
+    skill_run.add_argument("--input", action="append", default=[], metavar="KEY=VALUE")
+    skill_run.add_argument("--backend", help="override backend spec")
 
     return parser
 
@@ -121,6 +145,59 @@ def _cmd_replay(args) -> int:
     return 0 if result.ok else 1
 
 
+def _cmd_tools(args) -> int:
+    registry = default_registry()
+    if args.action == "list":
+        specs = registry.list(args.group)
+        if args.json:
+            _print_json([spec.to_dict() for spec in specs])
+        else:
+            print(f"{'group':<9}{'name':<24}{'cost':<14}{'reversible':<15}side effects")
+            for spec in specs:
+                reversible = "yes" if spec.reversible else "no"
+                print(
+                    f"{spec.group:<9}{spec.name:<24}{spec.cost:<14}"
+                    f"reversible={reversible:<4}{spec.side_effects}"
+                )
+        return 0
+    _print_json(registry.get(args.name).to_dict())
+    return 0
+
+
+def _parse_inputs(items: list[str]) -> dict:
+    values: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"--input expects KEY=VALUE, got: {item}")
+        key, value = item.split("=", 1)
+        if not key:
+            raise ValueError("--input key must not be empty")
+        values[key] = value
+    return values
+
+
+def _cmd_skill(args) -> int:
+    if args.action == "list":
+        skills = load_skills(args.dir)
+        for skill in skills:
+            print(f"{skill.name:<28}{len(skill.steps):>2} steps  {skill.description}")
+        if not skills:
+            print(f"no skills found in {args.dir}")
+        return 0
+
+    skill = find_skill(args.name, args.dir)
+    if args.action == "show":
+        _print_json(skill.to_dict())
+        return 0
+
+    profile = load_profile(args.profile)
+    backend = backend_from_spec(args.backend) if args.backend else backend_from_profile(profile)
+    context = ToolContext(backend=backend, observer=observer_from_profile(profile))
+    run = run_skill(skill, default_registry(), context, _parse_inputs(args.input))
+    _print_json(run.to_dict())
+    return 0 if run.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     handlers = {
@@ -130,10 +207,12 @@ def main(argv: list[str] | None = None) -> int:
         "apply": _cmd_apply,
         "unload": _cmd_unload,
         "replay": _cmd_replay,
+        "tools": _cmd_tools,
+        "skill": _cmd_skill,
     }
     try:
         return handlers[args.command](args)
-    except (BackendError, ValueError, FileNotFoundError) as exc:
+    except (BackendError, ToolError, SkillError, ValueError, FileNotFoundError) as exc:
         print(f"agentctl: {exc}", file=sys.stderr)
         return 2
 

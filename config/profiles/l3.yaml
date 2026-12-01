@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# L3 — 主数据实验台：裸机 Ubuntu 26.04（7.0 内核），对接队友的 policy_service。
+# L3 — 主数据实验台：裸机 Ubuntu 26.04（6.12.119 内核），对接队友的 policy_service。
 # 运行前：taskset 绑核由 harness 负责；governor 固定 performance；关 turbo。
 mode: l3
 cpuset: "0-15"

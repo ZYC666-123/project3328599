@@ -6,12 +6,16 @@
 
 | 层级 | 环境 | Owner | 能验证 | 数据用途 |
 | --- | --- | --- | --- | --- |
-| L1 | Docker：宿主 Ubuntu 26.04（7.0），openEuler 24.03 用户态 | B（维护），A 提依赖 PR | 决策闭环、热切换、异常路径、openEuler 编译链 | 趋势参考 |
-| L2 | openEuler 24.03-SP3 原生 6.6（KVM/Live，一次性冒烟 2 h） | A | 官方环境编译运行、降级模式 | 合规证据 |
-| L2b | openEuler + 自编 7.0 内核（可选） | A | 跨发行版交叉验证 | 辅助数据，须标注虚拟化开销 |
-| L3 | 裸机 Ubuntu 26.04（`7.0.0-42-generic`） | B | p99、吞吐、能耗、切换正确性 | **主数据唯一来源** |
+| L1 | Docker：宿主 Ubuntu 26.04（6.12.119），openEuler 24.03 用户态 | B（维护），A 提依赖 PR | 决策闭环、热切换、异常路径、openEuler 编译链 | 趋势参考 |
+| L2 | openEuler 24.03-SP3 + 6.12.119（C 的 OVA 或裸机） | A/C | 官方发行版上的 sched_ext 闭环、真实热切换 | 官方主环境与联调证据 |
+| L2-stock | openEuler 24.03-SP3 原生 6.6（默认内核，KVM/Live） | A | 官方默认内核兼容、降级模式 | 兼容性证据 |
+| L3 | 裸机 Ubuntu 26.04（`6.12.119`） | B | p99、吞吐、能耗、切换正确性、跨发行版验证 | **主数据唯一来源** |
 
-一句话：**L1 是“能不能跑”，L3 是“跑得多好”，L2 是“官方环境认不认”。**
+官方要求是“最终代码应能在 openEuler 24.03-LTS-SP3 上正常编译、运行和测试”，并鼓励在其他
+Linux 发行版上做兼容性验证；**没有锁定 6.6 内核**。因此 6.12 是主内核，6.6 原生只是默认内核
+兼容选项，不是硬门槛。
+
+一句话：**L2 是“官方发行版上能跑”，L3 是“跨发行版跑得多好”，L2-stock 是“默认 6.6 内核不崩”。**
 
 ## 2. 硬件事实与绑核（2026-11-30 实测）
 
@@ -21,6 +25,10 @@ P 核（physical core 0–7）: logical CPU 0–15，最高 5.6–5.8 GHz
 E 核（physical core 8–23）: logical CPU 16–31，最高 4.1 GHz
 内存: 30 GiB
 ```
+
+**目标内核**：全链路 `6.12.119` + `scx v1.0.10`。B 数据机已于 2026-12-01 安装并手动启动
+6.12.119；GRUB 默认仍为 `7.0.0-42-generic`，实验时开机手动选择 6.12.119，7.0 只保留救援；
+CPU 拓扑不变。
 
 **修正**：此前讨论中的 `taskset -c 0-7` 只覆盖 4 个物理 P 核（CPU 0–7 是 core 0–3 的两条超线程）。
 本机实验统一使用 **P 核全集 `0-15`**，并写进所有 profile 的 `cpuset`：
@@ -37,11 +45,11 @@ docker run ... --cpuset-cpus="0-15" ...
 
 | 基线 | 配置 | 回答的问题 |
 | --- | --- | --- |
-| A | Ubuntu 7.0 内核，sched_ext 不加载（原生 EEVDF） | 相对默认调度器提升多少（主结论） |
+| A | Ubuntu 6.12.119 内核，sched_ext 不加载（原生 EEVDF） | 相对默认调度器提升多少（主结论） |
 | B | 同一台机器固定 `scx_rusty` 或 `scx_lavd`，全程不切 | 自适应收益是否只来自某个专家策略 |
-| C | openEuler 6.6 原生 EEVDF（L2 虚拟机） | 交付环境上是否退化 |
+| C | openEuler 6.6 原生 EEVDF（默认内核，L2-stock 虚拟机） | 交付环境上是否退化 |
 
-文档必须写明：“不同内核的 EEVDF 不完全可比，故主结论以基线 A 为准。”
+文档必须写明：“不同内核的 EEVDF 不完全可比，故主结论以基线 A 为准；6.6 只作兼容性对照。”
 
 ## 4. Workload
 
@@ -60,14 +68,15 @@ docker run ... --cpuset-cpus="0-15" ...
 3. **绑核**：workload、Agent、采集器全部限制在 `0-15`。
 4. **散热**：持续满载 60 s 必降频；垫高散热、空调直吹，记录 package temperature。
 5. **后台**：测试期间关闭 IDE、浏览器、容器构建等宿主负载。
-6. **内核与 scx 版本**：全链路统一 7.0（见 `docs/kernel-decision.md`），
-   `env-fingerprint.json` 落到每次结果目录。
+6. **内核与 scx 版本**：全链路统一 6.12.119 + scx v1.0.10（见 `docs/kernel-decision.md`），
+   `env-fingerprint.json` 落到每次结果目录；6.6 只用于兼容性冒烟。
 
 ## 6. 容器与虚拟机的数据边界
 
 - 容器共享宿主内核：scx 能真实加载，`/sys/kernel/sched_ext` 挂载即可用；
   但宿主其他进程、`--cpuset-cpus` 缩减、全局调度域污染使绝对值不可信。
-- 虚拟机：虚拟化开销不可忽略，只做 L2 合规与 L2b 交叉验证，不作为主证据。
+- 虚拟机：虚拟化开销不可忽略；C 的 6.12 OVA 用于 L2 官方发行版联调与趋势参考，
+  不作为 L3 主证据；L3 主数据取 Ubuntu 6.12.119 裸机。
 - 折中写法（报告可直接引用）：
   > “同一套 harness 在 L1 与 L3 各跑一遍。同一策略的相对收益差在 5% 以内且趋势一致，
   > 说明容器环境复现了裸机的相对趋势；绝对数值以 L3 裸机为准。”
@@ -75,9 +84,11 @@ docker run ... --cpuset-cpus="0-15" ...
 ## 7. 降级模式的验证
 
 - 触发条件：`E_NOT_SUPPORTED` 或 `/status.fallback=true`。
-- 动作：停止 scx 切换，退到 cgroup v2 管控（`cpu.weight`、`cpu.max`），日志写明原因。
-- 验证：在 L2（openEuler 6.6）上执行 `agentctl run --profile l2-degraded`，
-  确认进程不崩溃、日志含 `degraded=true`、演示可继续。此为评审环境的保命绳。
+- 动作：停止 scx 切换，标记 `degraded` 并写日志；当前版本**尚未实际写**
+  cgroup 的 `cpu.weight` / `cpu.max`，cgroup 执行是待办。
+- 验证：在 L2-stock（openEuler 6.6 默认内核）上执行 `agentctl run --profile l2-degraded`，
+  确认进程不崩溃、日志含 `degraded=true`、演示可继续；报告里不要写成已执行 cgroup 管控。
+  此为官方默认环境的兼容保命绳。
 
 ## 8. 结果目录约定
 

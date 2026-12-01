@@ -25,8 +25,9 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 
 ## 三条基线
 
-- A：Ubuntu 7.0 内核，sched_ext 不加载（原生 EEVDF）。
+- A：Ubuntu 6.12.119 内核，sched_ext 不加载（原生 EEVDF）。
 - B：固定 `scx_rusty` 或 `scx_lavd` 全程不切。
-- C：openEuler 6.6 原生 EEVDF（L2 虚拟机）。
+- C：openEuler 6.6 原生 EEVDF（默认内核，L2-stock 虚拟机，兼容性对照）。
 
-方法论与固定变量见 `docs/methodology.md`；数据机是本机 Ubuntu 26.04（L3）。
+方法论与固定变量见 `docs/methodology.md`；数据机是本机 Ubuntu 26.04 + 6.12.119（L3，2026-12-01
+已手动启动 6.12.119）。T8 仍需 C 的 harness、`run_all.sh` 与原始数据；当前 `eval/` 只有本说明。

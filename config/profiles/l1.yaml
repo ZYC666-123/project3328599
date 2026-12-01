@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# L1 — 功能闭环：Docker / 宿主 Ubuntu 26.04（7.0 内核）
+# L1 — 功能闭环：Docker / 宿主 Ubuntu 26.04（6.12.119 内核）
 # 容器内 scx 可真实加载；但在容器里出的性能数字只作趋势参考（见 docs/methodology.md）。
 mode: l1
 cpuset: "0-15"
