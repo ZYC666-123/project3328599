@@ -140,7 +140,8 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
  "policy_from": "scx_lavd", "policy_to": "scx_rusty", "reason": "util=0.91 nr_running=6.3",
  "confidence": 0.87, "confirm_windows": 2, "dwell_ms": 3200,
  "apply": {"ok": true, "switch_ms": 312}, "fallback": false,
- "degraded": false, "features": {"util": 0.91, "nr_running": 6.3, "runq_p99_us": 700,
+ "degraded": false, "features": {"ts": 1796000005123, "window_ms": 1000,
+ "util": 0.91, "nr_running": 6.3, "runq_p99_us": 700,
  "wakeup_rate": 1400, "ctx_switch_rate": 10500, "psi_cpu_some": 0.61, "psi_io_some": 0.04}}
 ```
 
@@ -189,6 +190,22 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 
 覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
 切换期间状态、fallback 透传。
+
+### 6.1 数据格式门禁（A/C 用）
+
+A 的采集器落盘后、C 的评测脚本消费前，先用 B 侧校验器检查 JSONL：
+
+```bash
+# 观测流：字段、类型、范围、window_ms=1000、ts 严格递增
+python3 -m agent.cli validate observations /var/lib/ace/observations.jsonl
+
+# 决策日志：字段、trigger 分支、apply/degradation 结构、features 完整性
+python3 -m agent.cli validate decisions results/decisions.jsonl
+```
+
+退出码 `0` 表示通过，`1` 表示格式错误，`2` 表示文件/参数错误。加 `--json` 输出
+`{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
+原因，不修改输入文件。
 
 ## 7. 联调节奏
 

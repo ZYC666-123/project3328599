@@ -22,6 +22,7 @@ from .profile import (
 )
 from .skills import SkillError, find_skill, load_skills, run_skill
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
+from .validation import validate_decisions, validate_observations
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -75,6 +76,15 @@ def _parser() -> argparse.ArgumentParser:
     skill_run.add_argument("--dir", default="config/skills")
     skill_run.add_argument("--input", action="append", default=[], metavar="KEY=VALUE")
     skill_run.add_argument("--backend", help="override backend spec")
+
+    validate_cmd = sub.add_parser("validate", help="validate observation/decision JSONL files")
+    validate_sub = validate_cmd.add_subparsers(dest="kind", required=True)
+    validate_obs = validate_sub.add_parser("observations", help="validate 1 Hz observation JSONL")
+    validate_obs.add_argument("path")
+    validate_obs.add_argument("--json", action="store_true")
+    validate_dec = validate_sub.add_parser("decisions", help="validate decision JSONL")
+    validate_dec.add_argument("path")
+    validate_dec.add_argument("--json", action="store_true")
 
     return parser
 
@@ -200,6 +210,24 @@ def _cmd_skill(args) -> int:
     return 0 if run.ok else 1
 
 
+def _cmd_validate(args) -> int:
+    validator = validate_observations if args.kind == "observations" else validate_decisions
+    result = validator(args.path)
+    if args.json:
+        _print_json(result)
+    else:
+        errors = result["errors"]
+        print(
+            f"[ace] {result['kind']}: records={result['records']} "
+            f"errors={len(errors)}{' (truncated)' if result['truncated'] else ''}"
+        )
+        for error in errors[:20]:
+            print(f"  line {error['line']}: {error['error']}", file=sys.stderr)
+        if len(errors) > 20:
+            print(f"  ... {len(errors) - 20} more errors", file=sys.stderr)
+    return 0 if not result["errors"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     handlers = {
@@ -211,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         "replay": _cmd_replay,
         "tools": _cmd_tools,
         "skill": _cmd_skill,
+        "validate": _cmd_validate,
     }
     try:
         return handlers[args.command](args)
