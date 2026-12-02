@@ -87,12 +87,23 @@ class JsonlObserver:
         self._path = Path(path)
         self._offset = 0
         self._buffer = b""
+        self._inode: tuple[int, int] | None = None
 
     def next_observation(self) -> Observation | None:
         if not self._path.exists():
+            self._inode = None
+            self._offset = 0
+            self._buffer = b""
             return None
         with open(self._path, "rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
+            stat = os.fstat(handle.fileno())
+            inode = (stat.st_dev, stat.st_ino)
+            if inode != self._inode:
+                # The collector rotated or recreated the file; start over.
+                self._inode = inode
+                self._offset = 0
+                self._buffer = b""
+            size = stat.st_size
             if size < self._offset:
                 self._offset = 0
                 self._buffer = b""
@@ -110,7 +121,7 @@ class JsonlObserver:
                 continue
             try:
                 latest = Observation.from_dict(json.loads(line))
-            except (ValueError, json.JSONDecodeError, KeyError):
+            except (TypeError, ValueError, json.JSONDecodeError, KeyError):
                 continue
         return latest
 
