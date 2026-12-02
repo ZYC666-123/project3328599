@@ -8,6 +8,12 @@ from pathlib import Path
 import yaml
 
 from .backend import HttpBackend, MockBackend, SchedulerBackend
+from .cgroup import (
+    CgroupConfig,
+    CgroupDegradation,
+    DegradationController,
+    NoopDegradation,
+)
 from .observer import JsonlObserver, Observer, SimulatedObserver
 from .router import Router, RouterConfig
 
@@ -49,6 +55,13 @@ def observer_from_profile(profile: dict) -> Observer:
 
 def router_from_profile(profile: dict) -> Router:
     return Router(RouterConfig.from_dict(profile.get("router")))
+
+
+def degradation_from_profile(profile: dict) -> DegradationController:
+    config = CgroupConfig.from_dict(profile.get("degradation"))
+    if not config.enabled:
+        return NoopDegradation()
+    return CgroupDegradation(config)
 
 
 def decisions_path(profile: dict, override: str | None = None) -> Path:

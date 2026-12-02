@@ -14,6 +14,7 @@ from .loop import AgentLoop
 from .profile import (
     backend_from_profile,
     decisions_path,
+    degradation_from_profile,
     interval_ms,
     load_profile,
     observer_from_profile,
@@ -92,6 +93,7 @@ def _cmd_run(args) -> int:
         log=DecisionLog(decisions_path(profile, args.log)),
         interval_ms=interval_ms(profile),
         echo=not args.quiet,
+        degradation=degradation_from_profile(profile),
     )
     stats = loop.run(steps=args.steps, interval_s=args.interval)
     print(

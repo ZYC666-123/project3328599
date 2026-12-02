@@ -84,10 +84,13 @@ docker run ... --cpuset-cpus="0-15" ...
 ## 7. 降级模式的验证
 
 - 触发条件：`E_NOT_SUPPORTED` 或 `/status.fallback=true`。
-- 动作：停止 scx 切换，标记 `degraded` 并写日志；当前版本**尚未实际写**
-  cgroup 的 `cpu.weight` / `cpu.max`，cgroup 执行是待办。
+- 动作：停止 scx 切换，标记 `degraded` 并写日志。profile 中 `degradation.enabled=true` 时，
+  还会向已存在的目标 cgroup 写 `cpu.weight` / `cpu.max`；默认关闭，Agent 不创建 cgroup，
+  也不迁移进程。写入结果（路径、写入项、错误）随事件记录到 `degradation` 字段。
 - 验证：在 L2-stock（openEuler 6.6 默认内核）上执行 `agentctl run --profile l2-degraded`，
-  确认进程不崩溃、日志含 `degraded=true`、演示可继续；报告里不要写成已执行 cgroup 管控。
+  确认进程不崩溃、日志含 `degraded=true`、演示可继续；若要验收真实 cgroup 写入，需先创建
+  目标 cgroup、以足够权限运行，并在报告中记录实际的 `degradation.writes`。默认配置下只能
+  报告“已停止 scx 切换并标记降级”，不能写成已执行 cgroup 管控。
   此为官方默认环境的兼容保命绳。
 
 ## 8. 结果目录约定
