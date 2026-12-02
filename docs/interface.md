@@ -69,7 +69,7 @@ A 不改 `agent/` 与 `tests/contract/`。**
 
 | code | 含义 | Agent 侧动作 |
 | --- | --- | --- |
-| `E_NOT_SUPPORTED` | 内核无 sched_ext / 无 BTF | 进入降级模式：停止 scx 切换、标记 degraded 并记录原因；cgroup 执行待补 |
+| `E_NOT_SUPPORTED` | 内核无 sched_ext / 无 BTF | 进入降级模式：停止 scx 切换、标记 degraded 并记录原因；可按 profile 配置写 cgroup 的 `cpu.weight` / `cpu.max`（默认关闭） |
 | `E_LOAD_FAIL` | scx 加载失败 | 回滚到上一策略，记录并降级候选 |
 | `E_BUSY` | 正在切换或忙 | 本窗口不重试，下个窗口再判 |
 | `E_PARAM` | 策略名或参数非法 | 不重试，修正配置 |
@@ -146,6 +146,17 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 
 `trigger` ∈ `router | fallback | degraded | manual`。回放只依赖本文件 + 路由配置，
 不需要内核与观测数据，因此答辩时可离线重演每一次决策。
+
+`trigger=fallback|degraded` 的记录额外带降级执行结果：
+
+```json
+{"trigger": "degraded", "degradation": {
+  "ok": true, "applied": true, "path": "/sys/fs/cgroup/ace.slice",
+  "writes": {"cpu.weight": "100", "cpu.max": "50000 100000"}}}
+```
+
+`degradation.enabled=false` 时返回 `{"ok": true, "applied": false, "reason": "disabled"}`；
+配置非法或目标 cgroup 不存在时保留 `ok=false` 与 `error`，不中断 Agent 主循环。
 
 ## 4. 联调对齐（写进文档就是“可验证性”证据）
 

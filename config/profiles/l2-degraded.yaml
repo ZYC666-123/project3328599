@@ -25,5 +25,13 @@ router:
   min_dwell_ms: 2500
   confirm_windows: 2
 
+# 降级动作默认关闭。启用后只写已有 cgroup 的控制项；Agent 不创建 cgroup，
+# 也不迁移进程。真机验证前请先确认 ace.slice 已存在且可写。
+degradation:
+  enabled: false
+  path: ace.slice
+  cpu_weight: 100
+  cpu_max: "50000 100000"
+
 paths:
   decisions: results/decisions-l2.jsonl

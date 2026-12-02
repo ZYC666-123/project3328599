@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 
 from .backend import BackendError, SchedulerBackend
+from .cgroup import DegradationController, NoopDegradation
 from .decisions import DecisionLog
 from .models import ApplyResult, ErrorCode, Observation
 from .observer import Observer
@@ -31,6 +32,7 @@ class AgentLoop:
         log: DecisionLog,
         interval_ms: int = 1000,
         echo: bool = True,
+        degradation: DegradationController | None = None,
     ):
         self.backend = backend
         self.observer = observer
@@ -38,6 +40,7 @@ class AgentLoop:
         self.log = log
         self.interval_ms = interval_ms
         self.echo = echo
+        self.degradation = degradation or NoopDegradation()
 
     def run(self, steps: int | None = None, interval_s: float | None = None) -> LoopStats:
         interval = interval_s if interval_s is not None else self.interval_ms / 1000
@@ -60,12 +63,15 @@ class AgentLoop:
 
             if status.fallback and not degraded:
                 degraded = True
-                stats.degraded = True
-                self.log.append(
-                    self._event_record(observation, "fallback", status.ops, "watchdog fallback")
+                self._enter_degraded(
+                    observation,
+                    "fallback",
+                    status.ops,
+                    "watchdog fallback",
+                    stats,
+                    "watchdog fallback",
+                    reset_router=True,
                 )
-                self.router.reset()
-                self._say("watchdog fallback -> degraded mode (cgroup control only)")
 
             if status.switching:
                 # Samples during enabling/disabling are discarded (see interface.md §4).
@@ -122,13 +128,14 @@ class AgentLoop:
                 code = (result.error or {}).get("code")
                 if code == ErrorCode.NOT_SUPPORTED.value:
                     degraded = True
-                    stats.degraded = True
-                    self.log.append(
-                        self._event_record(
-                            observation, "degraded", status.ops, "sched_ext not supported"
-                        )
+                    self._enter_degraded(
+                        observation,
+                        "degraded",
+                        status.ops,
+                        "sched_ext not supported",
+                        stats,
+                        "E_NOT_SUPPORTED",
                     )
-                    self._say("E_NOT_SUPPORTED -> degraded mode (cgroup control only)")
                 else:
                     self._say(f"apply {decision.policy} failed: {result.error}")
 
@@ -136,8 +143,46 @@ class AgentLoop:
 
         return stats
 
+    def _enter_degraded(
+        self,
+        observation: Observation,
+        trigger: str,
+        ops: str | None,
+        reason: str,
+        stats: LoopStats,
+        message: str,
+        reset_router: bool = False,
+    ) -> None:
+        stats.degraded = True
+        if reset_router:
+            self.router.reset()
+
+        try:
+            outcome = self.degradation.apply()
+        except Exception as exc:  # The degradation path must not take down the loop.
+            outcome = {
+                "ok": False,
+                "applied": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
+        self.log.append(
+            self._event_record(observation, trigger, ops, reason, degradation=outcome)
+        )
+        detail = (
+            "applied"
+            if outcome.get("applied")
+            else outcome.get("reason") or outcome.get("error") or "not applied"
+        )
+        self._say(f"{message} -> degraded mode ({detail})")
+
     def _event_record(
-        self, observation: Observation, trigger: str, ops: str | None, reason: str
+        self,
+        observation: Observation,
+        trigger: str,
+        ops: str | None,
+        reason: str,
+        degradation: dict | None = None,
     ) -> dict:
         return {
             "ts": observation.ts,
@@ -153,6 +198,7 @@ class AgentLoop:
             "apply": None,
             "fallback": trigger == "fallback",
             "degraded": True,
+            "degradation": degradation,
             "features": observation.to_dict(),
         }
 

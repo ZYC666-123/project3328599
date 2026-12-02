@@ -16,6 +16,20 @@ from agent.router import Router, RouterConfig
 START_TS = 1_700_000_000_000
 
 
+class RecordingDegradation:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def apply(self) -> dict:
+        self.calls += 1
+        return {
+            "ok": True,
+            "applied": True,
+            "path": "ace.slice",
+            "writes": {"cpu.weight": "100"},
+        }
+
+
 def run_demo(tmp: str, steps: int = 30) -> tuple:
     log = DecisionLog(Path(tmp) / "decisions.jsonl")
     loop = AgentLoop(
@@ -48,6 +62,7 @@ class TestAgentLoop(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             backend = MockBackend(switch_ms=0)
             backend.inject_fallback()
+            degradation = RecordingDegradation()
             log = DecisionLog(Path(tmp) / "fallback.jsonl")
             loop = AgentLoop(
                 backend=backend,
@@ -56,12 +71,15 @@ class TestAgentLoop(unittest.TestCase):
                 log=log,
                 interval_ms=0,
                 echo=False,
+                degradation=degradation,
             )
             stats = loop.run(steps=5, interval_s=0)
             self.assertTrue(stats.degraded)
             self.assertEqual(stats.decisions, 0)
+            self.assertEqual(degradation.calls, 1)
             records = list(read_decisions(log.path))
-            self.assertTrue(any(record["trigger"] == "fallback" for record in records))
+            event = next(record for record in records if record["trigger"] == "fallback")
+            self.assertTrue(event["degradation"]["applied"])
 
     def test_unsupported_kernel_degrades_without_crashing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
