@@ -207,6 +207,41 @@ python3 -m agent.cli validate decisions results/decisions.jsonl
 `{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
 原因，不修改输入文件。
 
+### 6.2 自适应运行摘要（C 用）
+
+C 侧启动 Agent 时固定同时传 `--log` 和 `--summary-json`，进程退出后先读摘要，
+再校验决策日志：
+
+```bash
+python3 -m agent.cli run \
+  --profile config/profiles/l3.yaml \
+  --steps 70 --interval 1 \
+  --log results/run-01/decisions.jsonl \
+  --summary-json results/run-01/agent-summary.json \
+  --quiet
+python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
+```
+
+`agent-summary.json` 是 B 侧唯一承诺给评测消费的机器可读运行摘要：
+
+```json
+{"schema_version": "0.1", "profile": "config/profiles/l3.yaml",
+ "backend": "unix", "observer": "jsonl",
+ "decisions_log": "results/run-01/decisions.jsonl",
+ "started_ts": 1796000000123, "finished_ts": 1796000070123, "duration_ms": 70000,
+ "windows": 70, "decisions": 8, "applied": 8, "failed": 0, "degraded": false}
+```
+
+- `started_ts` / `finished_ts`：真实时间 epoch 毫秒，用于和 workload 时间轴对齐；
+- `duration_ms`：Agent 进程内单调时钟耗时，不受系统时间调整影响；
+- `windows`：实际处理窗口数，可能因 `--steps` 达到或观测源结束而少于请求值；
+- `decisions` / `applied` / `failed`：路由决策数、成功切换数、失败数；
+- `degraded`：本次运行是否进入降级模式（含 watchdog fallback 或内核不支持）；
+- `backend` / `observer`：profile 中的配置类型；有 `--backend` 覆盖时记录覆盖值。
+
+C 侧判断运行是否可入报告：`degraded=false` 且 `failed=0`，同时决策日志
+`validate decisions` 退出码为 `0`。任何一项不满足都标记该轮无效，不得静默丢样本。
+
 ## 7. 联调节奏
 
 | 天 | 交付 | 门禁 |
