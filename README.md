@@ -16,11 +16,11 @@ openEuler 24.03-LTS-SP3 上可编译、运行、测试；项目统一使用自�
 | L2-stock | openEuler 24.03-SP3 原生 6.6（默认内核） | 官方默认内核兼容、降级模式 | 兼容性证据，无 scx 性能数据 |
 | L3 | 裸机 Ubuntu 26.04 + 6.12.119 | 全部指标：p99、吞吐、能耗、跨发行版验证 | 主数据唯一来源 |
 
-**目标基线（2026-11-30 决定）**：全链路 `6.12.119` + `scx v1.0.10`；C 的 OVA 已具备该组合。
-**B 数据机现状（2026-12-01）**：已安装并手动启动 `6.12.119`；GRUB 默认仍为 `7.0.0-42`，
-实验时开机手动选择 6.12.119，7.0 保留救援。`scx` 工具链尚未安装。
-硬件事实：32 逻辑 CPU、30 GiB 内存、Docker 29.1.3 + cgroup v2。CPU 拓扑：**P 核 = 0–15
-（8 物理核 × HT），E 核 = 16–31**，实验统一 `taskset -c 0-15`（详见 `docs/methodology.md`）。
+**目标基线**：全链路 `6.12.119` + `scx v1.0.10`；官方环境为 openEuler 24.03-LTS-SP3，
+6.6 仅作为兼容与降级路径，不进入主性能数据。
+
+实验统一绑定 P 核 `0–15`（8 物理核 × HT），E 核为 `16–31`；L3 数据机为 32 逻辑 CPU、
+30 GiB 内存，使用 cgroup v2，固定 `performance` governor、关闭 turbo（详见 `docs/methodology.md`）。
 
 ## 三层架构
 
@@ -46,7 +46,8 @@ openEuler 24.03-LTS-SP3 上可编译、运行、测试；项目统一使用自�
 - **执行层**：只依赖 `SchedulerBackend` 抽象（`agent/backend.py`），
   提供 `MockBackend`（离线单测/演示）与 `HttpBackend`（对接队友的 policy_service）。
 - **降级模式**：内核无 sched_ext（`E_NOT_SUPPORTED`）或 watchdog 触发 `fallback=true` 时，
-  自动停止 scx 切换、标记 `degraded` 并记录原因；实际写 cgroup 仍是待办。
+  自动停止 scx 切换、标记 `degraded` 并记录原因；可按 profile 选择写入已有 cgroup 的
+  `cpu.weight` / `cpu.max`（默认关闭，Agent 不创建或迁移 cgroup）。
 
 ## 快速开始（L1，无需 sched_ext）
 
@@ -64,38 +65,17 @@ python3 -m agent.cli skill run handle_latency_spike --profile config/profiles/l1
 # Docker（openEuler 24.03 用户态，共享宿主 6.12.119 内核）
 docker build -f docker/Dockerfile -t ace-agent:dev .
 docker/run-dev.sh run --profile /ace/config/profiles/l1.yaml --steps 30 --interval 0.1
+
+# 评测骨架（仅验证流程与数据格式，measured=false，不可作为性能结论）
+bash eval/run_all.sh --profile l3 --baseline a --reps 1
 ```
 
-手动测试的完整步骤、预期输出与故障排查由 B 在本地维护（`docs/manual-testing.md`，个人文档，不入库）。
+## 项目状态
 
-## 当前进度（2026-12-01）
+Agent L1 闭环、`policy_service` D2 mock 与 `eval/` 骨架已合入；真实热切换、eBPF 观测、
+三基线性能数据与 openEuler L2 联调仍在推进。接口与联调节奏见 `docs/interface.md`。
 
-Agent 侧已可运行：
-
-- [x] `SchedulerBackend` 抽象 + `MockBackend` / `HttpBackend`，契约测试对 fake policy_service 全绿
-- [x] 规则路由：阈值滞回 + 2 窗口确认 + 2.5 s 最小驻留，负载分四类
-- [x] 决策日志 JSONL 与离线回放（回放可复现全部决策；配置漂移能被检出）
-- [x] Tool/Skill 注册表：JSON Schema 契约 + YAML 技能编排（`agentctl tools` / `agentctl skill`）
-- [x] 降级模式：`E_NOT_SUPPORTED` / watchdog `fallback` 自动停止 scx 切换并标记 `degraded`；实际 cgroup 写入待补
-- [x] `agentctl` CLI、L1/L3 profiles、`l2-degraded`、Docker 三件套、CI
-
-B 数据机 6.12.119 验证（2026-12-01）：
-
-- [x] `uname -r` = `6.12.119`；`/sys/kernel/sched_ext`、BTF、cgroup v2 正常
-- [x] T0–T5、T7 通过：56 个单测、21 个契约测试、L1 30 窗口闭环、回放、JSONL、降级/watchdog、Docker
-- [ ] T6 阻塞：B 机尚无 `scx_simple`/`scx_rusty`/`scx_lavd`/`scx_loader`，也无 `/run/ace/policy.sock`
-- [ ] T8 待 C：`eval/` harness、`run_all.sh`、L3 原始数据与 `summary.json` 尚未交付
-
-待办：
-
-- [ ] A：按 6.12.119 + scx v1.0.10 安装 scx 工具链（本机尚无 `scx_simple`/`scx_rusty`/`scx_loader`，见 `kernel/README.md`）
-- [ ] A：D2 交 `policy_service` mock，D7 真实热切换；按 `docs/interface.md` 输出观测 JSONL
-- [x] B：数据机已安装并手动启动 6.12.119，7.0 保留 GRUB 救援
-- [ ] C：OVA 提供 6.6/6.12 双启动
-- [ ] C：workload harness、`run_all.sh`、A/B/C 三基线数据
-- [ ] 全队：建 GitHub 仓并导入官方托管平台（本机暂无 `gh` CLI），补 `CODEOWNERS` 账号
-
-## 关键节点（2026-12-01 更新，按统一 6.12 内核）
+## 项目里程碑
 
 | 日期 | 里程碑 |
 | --- | --- |
@@ -110,13 +90,13 @@ B 数据机 6.12.119 验证（2026-12-01）：
 
 ```
 ace/
-├── agent/            # 本项目：决策闭环、Tool/Skill、backend 抽象、CLI
-├── kernel/           # 队友：eBPF 观测、自研 scx_ace、policy_service/loader
-├── eval/             # 评测 harness、run_all.sh、图表脚本（负责人 C）
+├── agent/            # 决策闭环、Tool/Skill、backend 抽象、CLI
+├── kernel/           # eBPF 观测、自研 scx_ace、policy_service/loader
+├── eval/             # 评测 harness、run_all.sh、图表脚本
 ├── docker/           # Dockerfile、run-dev.sh、env-check.sh
 ├── config/profiles/  # l1.yaml、l3.yaml、l2-degraded.yaml（同一套代码只换 profile）
 ├── config/skills/    # YAML 技能编排（handle_latency_spike 等）
-├── docs/             # interface.md、methodology.md、kernel-decision.md、tools.md（manual-testing.md 为 B 本地个人文档，不入库）
+├── docs/             # interface.md、methodology.md、kernel-decision.md、tools.md
 ├── results/          # 只放 JSON 与图表，不放二进制
 └── tests/            # 契约测试 + 路由/回放测试
 ```
@@ -138,4 +118,4 @@ ace/
 | B（Agent 框架） | 决策闭环、Tool/Skill schema、路由/滞回/回滚、决策日志与回放、agentctl | `agent/` |
 | C（评测/交付） | workload harness、三基线对照、run_all.sh、镜像、文档与视频 | `eval/`、`docs/` |
 
-当前状态与下一步见 `docs/interface.md` 末尾的联调节奏。
+接口与联调节奏见 `docs/interface.md`。
