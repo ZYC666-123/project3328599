@@ -6,9 +6,9 @@
    - `latency.sh`：nginx + `wrk2 -R <定速>`，采集 p50/p99/p999 与超时率。
    - `throughput.sh`：大项目 `make -j16`，记录总耗时与 CPU 利用率。
    - `mixed.sh`：`sysbench cpu` + `redis-benchmark` 并发。
-2. `eval/run_all.sh`：唯一入口，参数 `--profile l1|l3 --baseline a|b|c --adaptive --reps 5`。
-   负责绑核、锁频、预热、采集、落盘，不修改 A/B 的代码。
-3. `eval/plots/`：从 `results/*/summary.json` 生成图表（延迟分布、吞吐、切换次数）。
+2. `eval/run_all.sh`：唯一入口，参数 `--profile l1|l3 --baseline a|b|c --adaptive --reps 5 --mode skeleton|real`。
+   默认 skeleton，只验证流程与数据格式；real 尚未接入，不生成伪造数据。不修改 A/B 的代码。
+3. `eval/plots/`：从 `results/*/summary.json` 生成图表；skeleton 数据会跳过绘图。
 4. 文档与视频：设计文档、实现重难点、AI 使用说明、演示视频。
 
 ## 数据格式
@@ -21,7 +21,8 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 └── *.png
 ```
 
-只提交 JSON 与图片；二进制、qcow2、原始日志留在本地。
+只提交 JSON 与图片；二进制、qcow2、原始日志留在本地。骨架模式写入
+`results/skeleton-<profile>-b<baseline>-<timestamp>/`，全部标记 `measured=false`，由 `.gitignore` 排除。
 
 ## 三条基线
 
@@ -29,5 +30,5 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 - B：固定 `scx_rusty` 或 `scx_lavd` 全程不切。
 - C：openEuler 6.6 原生 EEVDF（默认内核，L2-stock 虚拟机，兼容性对照）。
 
-方法论与固定变量见 `docs/methodology.md`；数据机是本机 Ubuntu 26.04 + 6.12.119（L3，2026-12-01
-已手动启动 6.12.119）。T8 仍需 C 的 harness、`run_all.sh` 与原始数据；当前 `eval/` 只有本说明。
+方法论与固定变量见 `docs/methodology.md`。当前 `eval/` 已提供 skeleton 骨架，可跑通
+`run_all.sh`、单轮合并与汇总流程；真实负载、三基线原始数据与 `summary.json` 仍待补齐。
