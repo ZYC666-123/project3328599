@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Strict JSONL validation for the observation and decision contracts."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+_OBSERVATION_FIELDS = (
+    "ts",
+    "window_ms",
+    "util",
+    "nr_running",
+    "runq_p99_us",
+    "wakeup_rate",
+    "ctx_switch_rate",
+    "psi_cpu_some",
+    "psi_io_some",
+)
+
+_DECISION_FIELDS = (
+    "ts",
+    "trigger",
+    "load_class_from",
+    "load_class_to",
+    "policy_from",
+    "policy_to",
+    "reason",
+    "confidence",
+    "confirm_windows",
+    "dwell_ms",
+    "apply",
+    "fallback",
+    "degraded",
+    "features",
+)
+
+_LOAD_CLASSES = {"idle", "latency", "throughput", "mixed"}
+_TRIGGERS = {"router", "fallback", "degraded", "manual"}
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _append(errors: list[dict], line: int, message: str, limit: int) -> bool:
+    if len(errors) >= limit:
+        return False
+    errors.append({"line": line, "error": message})
+    return True
+
+
+def _missing_fields(data: dict, fields: tuple[str, ...]) -> list[str]:
+    return [name for name in fields if name not in data]
+
+
+def validate_observation_dict(data: Any) -> list[str]:
+    """Validate one observation object against docs/interface.md §2."""
+    if not isinstance(data, dict):
+        return ["record is not a JSON object"]
+
+    errors: list[str] = []
+    for name in _missing_fields(data, _OBSERVATION_FIELDS):
+        errors.append(f"missing field: {name}")
+
+    if "ts" in data and not _is_int(data["ts"]):
+        errors.append("ts must be an integer")
+    if "window_ms" in data:
+        if not _is_int(data["window_ms"]):
+            errors.append("window_ms must be an integer")
+        elif data["window_ms"] != 1000:
+            errors.append("window_ms must be 1000")
+
+    for name in ("nr_running", "runq_p99_us", "wakeup_rate", "ctx_switch_rate"):
+        if name in data:
+            value = data[name]
+            if not _is_number(value):
+                errors.append(f"{name} must be a number")
+            elif value < 0:
+                errors.append(f"{name} must be >= 0")
+
+    for name in ("util", "psi_cpu_some", "psi_io_some"):
+        if name in data:
+            value = data[name]
+            if not _is_number(value):
+                errors.append(f"{name} must be a number")
+            elif not 0.0 <= value <= 1.0:
+                errors.append(f"{name} must be within [0, 1]")
+
+    if "cgroups" in data:
+        cgroups = data["cgroups"]
+        if not isinstance(cgroups, list):
+            errors.append("cgroups must be an array")
+        else:
+            for index, item in enumerate(cgroups):
+                prefix = f"cgroups[{index}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{prefix} must be an object")
+                    continue
+                for name in ("name", "weight", "usage_us"):
+                    if name not in item:
+                        errors.append(f"{prefix} missing field: {name}")
+                if "name" in item and not isinstance(item["name"], str):
+                    errors.append(f"{prefix}.name must be a string")
+                if "weight" in item:
+                    weight = item["weight"]
+                    if not _is_int(weight) or not 1 <= weight <= 10000:
+                        errors.append(f"{prefix}.weight must be an integer in [1, 10000]")
+                if "usage_us" in item:
+                    usage = item["usage_us"]
+                    if not _is_int(usage) or usage < 0:
+                        errors.append(f"{prefix}.usage_us must be an integer >= 0")
+
+    return errors
+
+
+def _validate_apply(apply: Any) -> list[str]:
+    if not isinstance(apply, dict):
+        return ["apply must be an object"]
+    errors: list[str] = []
+    if "ok" not in apply or not isinstance(apply["ok"], bool):
+        errors.append("apply.ok must be a boolean")
+    if "switch_ms" in apply and apply["switch_ms"] is not None:
+        switch_ms = apply["switch_ms"]
+        if not _is_int(switch_ms) or switch_ms < 0:
+            errors.append("apply.switch_ms must be null or an integer >= 0")
+    if "error" in apply and apply["error"] is not None:
+        error = apply["error"]
+        if not isinstance(error, dict):
+            errors.append("apply.error must be null or an object")
+        else:
+            if "code" in error and not isinstance(error["code"], str):
+                errors.append("apply.error.code must be a string")
+            if "message" in error and not isinstance(error["message"], str):
+                errors.append("apply.error.message must be a string")
+    return errors
+
+
+def _validate_degradation(degradation: Any) -> list[str]:
+    if not isinstance(degradation, dict):
+        return ["degradation must be an object"]
+    errors: list[str] = []
+    if "ok" not in degradation or not isinstance(degradation["ok"], bool):
+        errors.append("degradation.ok must be a boolean")
+    if "applied" in degradation and not isinstance(degradation["applied"], bool):
+        errors.append("degradation.applied must be a boolean")
+    if "reason" in degradation and not isinstance(degradation["reason"], str):
+        errors.append("degradation.reason must be a string")
+    if "error" in degradation and not isinstance(degradation["error"], str):
+        errors.append("degradation.error must be a string")
+    return errors
+
+
+def validate_decision_dict(data: Any) -> list[str]:
+    """Validate one decision record against docs/interface.md §3."""
+    if not isinstance(data, dict):
+        return ["record is not a JSON object"]
+
+    errors: list[str] = []
+    for name in _missing_fields(data, _DECISION_FIELDS):
+        errors.append(f"missing field: {name}")
+
+    trigger = data.get("trigger")
+    if "trigger" in data and trigger not in _TRIGGERS:
+        errors.append(f"trigger must be one of {sorted(_TRIGGERS)}")
+
+    if "ts" in data and not _is_int(data["ts"]):
+        errors.append("ts must be an integer")
+
+    from_class = data.get("load_class_from")
+    if "load_class_from" in data and from_class not in _LOAD_CLASSES:
+        errors.append(f"load_class_from must be one of {sorted(_LOAD_CLASSES)}")
+
+    to_class = data.get("load_class_to")
+    if to_class is not None and to_class not in _LOAD_CLASSES:
+        errors.append(f"load_class_to must be null or one of {sorted(_LOAD_CLASSES)}")
+
+    if "policy_from" in data and data["policy_from"] is not None:
+        if not isinstance(data["policy_from"], str):
+            errors.append("policy_from must be null or a string")
+    if "policy_to" in data and data["policy_to"] is not None:
+        if not isinstance(data["policy_to"], str):
+            errors.append("policy_to must be null or a string")
+
+    if "reason" in data and not isinstance(data["reason"], str):
+        errors.append("reason must be a string")
+
+    if "confidence" in data and data["confidence"] is not None:
+        confidence = data["confidence"]
+        if not _is_number(confidence):
+            errors.append("confidence must be null or a number")
+        elif not 0.0 <= confidence <= 1.0:
+            errors.append("confidence must be within [0, 1]")
+
+    if "confirm_windows" in data and data["confirm_windows"] is not None:
+        windows = data["confirm_windows"]
+        if not _is_int(windows) or windows < 1:
+            errors.append("confirm_windows must be null or an integer >= 1")
+
+    if "dwell_ms" in data and data["dwell_ms"] is not None:
+        dwell = data["dwell_ms"]
+        if not _is_int(dwell) or dwell < 0:
+            errors.append("dwell_ms must be null or an integer >= 0")
+
+    if "apply" in data and data["apply"] is not None:
+        errors.extend(_validate_apply(data["apply"]))
+
+    if "fallback" in data and not isinstance(data["fallback"], bool):
+        errors.append("fallback must be a boolean")
+    if "degraded" in data and not isinstance(data["degraded"], bool):
+        errors.append("degraded must be a boolean")
+
+    features = data.get("features")
+    if "features" in data:
+        if not isinstance(features, dict):
+            errors.append("features must be an object")
+        else:
+            errors.extend(f"features: {message}" for message in validate_observation_dict(features))
+            if _is_int(data.get("ts")) and _is_int(features.get("ts")):
+                if data["ts"] != features["ts"]:
+                    errors.append("features.ts must equal record ts")
+
+    if trigger in ("router", "manual"):
+        if data.get("policy_to") is None:
+            errors.append(f"{trigger} record must set policy_to")
+        if not isinstance(data.get("apply"), dict):
+            errors.append(f"{trigger} record must set apply")
+        if data.get("degraded") is True:
+            errors.append(f"{trigger} record must not set degraded=true")
+
+    if trigger in ("fallback", "degraded"):
+        if data.get("degraded") is not True:
+            errors.append(f"{trigger} record must set degraded=true")
+        if "degradation" not in data:
+            errors.append(f"{trigger} record must set degradation")
+        else:
+            errors.extend(_validate_degradation(data["degradation"]))
+
+    return errors
+
+
+def _validate_file(
+    path: str | Path,
+    kind: str,
+    validator,
+    error_limit: int,
+    monotonic: str,
+) -> dict:
+    errors: list[dict] = []
+    records = 0
+    previous_ts: int | None = None
+    truncated = False
+
+    with open(path, encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            records += 1
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError as exc:
+                if not _append(errors, line_number, f"invalid JSON: {exc}", error_limit):
+                    truncated = True
+                continue
+
+            for message in validator(data):
+                if not _append(errors, line_number, message, error_limit):
+                    truncated = True
+
+            if isinstance(data, dict) and _is_int(data.get("ts")):
+                ts = data["ts"]
+                if previous_ts is not None:
+                    if monotonic == "strict" and ts <= previous_ts:
+                        if not _append(
+                            errors,
+                            line_number,
+                            f"ts must be strictly increasing (previous={previous_ts})",
+                            error_limit,
+                        ):
+                            truncated = True
+                    elif monotonic == "nondecreasing" and ts < previous_ts:
+                        if not _append(
+                            errors,
+                            line_number,
+                            f"ts must be non-decreasing (previous={previous_ts})",
+                            error_limit,
+                        ):
+                            truncated = True
+                previous_ts = ts
+
+    if records == 0:
+        if not _append(errors, 0, "file contains no records", error_limit):
+            truncated = True
+
+    return {
+        "kind": kind,
+        "path": str(path),
+        "records": records,
+        "errors": errors,
+        "truncated": truncated,
+    }
+
+
+def validate_observations(path: str | Path, error_limit: int = 100) -> dict:
+    return _validate_file(
+        path,
+        "observations",
+        validate_observation_dict,
+        error_limit,
+        monotonic="strict",
+    )
+
+
+def validate_decisions(path: str | Path, error_limit: int = 100) -> dict:
+    return _validate_file(
+        path,
+        "decisions",
+        validate_decision_dict,
+        error_limit,
+        monotonic="nondecreasing",
+    )

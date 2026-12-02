@@ -140,7 +140,8 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
  "policy_from": "scx_lavd", "policy_to": "scx_rusty", "reason": "util=0.91 nr_running=6.3",
  "confidence": 0.87, "confirm_windows": 2, "dwell_ms": 3200,
  "apply": {"ok": true, "switch_ms": 312}, "fallback": false,
- "degraded": false, "features": {"util": 0.91, "nr_running": 6.3, "runq_p99_us": 700,
+ "degraded": false, "features": {"ts": 1796000005123, "window_ms": 1000,
+ "util": 0.91, "nr_running": 6.3, "runq_p99_us": 700,
  "wakeup_rate": 1400, "ctx_switch_rate": 10500, "psi_cpu_some": 0.61, "psi_io_some": 0.04}}
 ```
 
@@ -189,6 +190,57 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 
 覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
 切换期间状态、fallback 透传。
+
+### 6.1 数据格式门禁（A/C 用）
+
+A 的采集器落盘后、C 的评测脚本消费前，先用 B 侧校验器检查 JSONL：
+
+```bash
+# 观测流：字段、类型、范围、window_ms=1000、ts 严格递增
+python3 -m agent.cli validate observations /var/lib/ace/observations.jsonl
+
+# 决策日志：字段、trigger 分支、apply/degradation 结构、features 完整性
+python3 -m agent.cli validate decisions results/decisions.jsonl
+```
+
+退出码 `0` 表示通过，`1` 表示格式错误，`2` 表示文件/参数错误。加 `--json` 输出
+`{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
+原因，不修改输入文件。
+
+### 6.2 自适应运行摘要（C 用）
+
+C 侧启动 Agent 时固定同时传 `--log` 和 `--summary-json`，进程退出后先读摘要，
+再校验决策日志：
+
+```bash
+python3 -m agent.cli run \
+  --profile config/profiles/l3.yaml \
+  --steps 70 --interval 1 \
+  --log results/run-01/decisions.jsonl \
+  --summary-json results/run-01/agent-summary.json \
+  --quiet
+python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
+```
+
+`agent-summary.json` 是 B 侧唯一承诺给评测消费的机器可读运行摘要：
+
+```json
+{"schema_version": "0.1", "profile": "config/profiles/l3.yaml",
+ "backend": "unix", "observer": "jsonl",
+ "decisions_log": "results/run-01/decisions.jsonl",
+ "started_ts": 1796000000123, "finished_ts": 1796000070123, "duration_ms": 70000,
+ "windows": 70, "decisions": 8, "applied": 8, "failed": 0, "degraded": false}
+```
+
+- `started_ts` / `finished_ts`：真实时间 epoch 毫秒，用于和 workload 时间轴对齐；
+- `duration_ms`：Agent 进程内单调时钟耗时，不受系统时间调整影响；
+- `windows`：实际处理窗口数，可能因 `--steps` 达到或观测源结束而少于请求值；
+- `decisions` / `applied` / `failed`：路由决策数、成功切换数、失败数；
+- `degraded`：本次运行是否进入降级模式（含 watchdog fallback 或内核不支持）；
+- `backend` / `observer`：profile 中的配置类型；有 `--backend` 覆盖时记录覆盖值。
+
+C 侧判断运行是否可入报告：`degraded=false` 且 `failed=0`，同时决策日志
+`validate decisions` 退出码为 `0`。任何一项不满足都标记该轮无效，不得静默丢样本。
 
 ## 7. 联调节奏
 

@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from dataclasses import asdict
+from pathlib import Path
 
 from .backend import BackendError, backend_from_spec
 from .decisions import DecisionLog, replay
@@ -22,6 +24,7 @@ from .profile import (
 )
 from .skills import SkillError, find_skill, load_skills, run_skill
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
+from .validation import validate_decisions, validate_observations
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -33,6 +36,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--steps", type=int, help="stop after N observation windows")
     run.add_argument("--interval", type=float, help="seconds between windows (default from profile)")
     run.add_argument("--log", help="override decisions.jsonl path")
+    run.add_argument("--summary-json", help="write a machine-readable run summary here")
     run.add_argument("--backend", help="override backend spec: mock | unix:///path | http://host:port")
     run.add_argument("--quiet", action="store_true")
 
@@ -76,6 +80,15 @@ def _parser() -> argparse.ArgumentParser:
     skill_run.add_argument("--input", action="append", default=[], metavar="KEY=VALUE")
     skill_run.add_argument("--backend", help="override backend spec")
 
+    validate_cmd = sub.add_parser("validate", help="validate observation/decision JSONL files")
+    validate_sub = validate_cmd.add_subparsers(dest="kind", required=True)
+    validate_obs = validate_sub.add_parser("observations", help="validate 1 Hz observation JSONL")
+    validate_obs.add_argument("path")
+    validate_obs.add_argument("--json", action="store_true")
+    validate_dec = validate_sub.add_parser("decisions", help="validate decision JSONL")
+    validate_dec.add_argument("path")
+    validate_dec.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -86,16 +99,51 @@ def _print_json(data) -> None:
 def _cmd_run(args) -> int:
     profile = load_profile(args.profile)
     backend = backend_from_spec(args.backend) if args.backend else backend_from_profile(profile)
+    log_path = decisions_path(profile, args.log)
     loop = AgentLoop(
         backend=backend,
         observer=observer_from_profile(profile),
         router=router_from_profile(profile),
-        log=DecisionLog(decisions_path(profile, args.log)),
+        log=DecisionLog(log_path),
         interval_ms=interval_ms(profile),
         echo=not args.quiet,
         degradation=degradation_from_profile(profile),
     )
+    started_ts = time.time_ns() // 1_000_000
+    started_mono = time.monotonic()
     stats = loop.run(steps=args.steps, interval_s=args.interval)
+    finished_ts = time.time_ns() // 1_000_000
+    duration_ms = int((time.monotonic() - started_mono) * 1000)
+
+    if args.summary_json:
+        backend_config = profile.get("backend") or {}
+        observer_config = profile.get("observer") or {}
+        summary = {
+            "schema_version": "0.1",
+            "profile": str(args.profile),
+            "backend": args.backend or str(backend_config.get("kind", "mock")),
+            "observer": str(observer_config.get("kind", "simulated")),
+            "decisions_log": str(log_path),
+            "started_ts": started_ts,
+            "finished_ts": finished_ts,
+            "duration_ms": duration_ms,
+            "windows": stats.windows,
+            "decisions": stats.decisions,
+            "applied": stats.applied,
+            "failed": stats.failed,
+            "degraded": stats.degraded,
+        }
+        summary_path = Path(args.summary_json)
+        try:
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            summary_path.write_text(
+                json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"agentctl: cannot write summary {summary_path}: {exc}", file=sys.stderr)
+            return 2
+
     print(
         f"[ace] windows={stats.windows} decisions={stats.decisions} "
         f"applied={stats.applied} failed={stats.failed} degraded={stats.degraded}"
@@ -200,6 +248,24 @@ def _cmd_skill(args) -> int:
     return 0 if run.ok else 1
 
 
+def _cmd_validate(args) -> int:
+    validator = validate_observations if args.kind == "observations" else validate_decisions
+    result = validator(args.path)
+    if args.json:
+        _print_json(result)
+    else:
+        errors = result["errors"]
+        print(
+            f"[ace] {result['kind']}: records={result['records']} "
+            f"errors={len(errors)}{' (truncated)' if result['truncated'] else ''}"
+        )
+        for error in errors[:20]:
+            print(f"  line {error['line']}: {error['error']}", file=sys.stderr)
+        if len(errors) > 20:
+            print(f"  ... {len(errors) - 20} more errors", file=sys.stderr)
+    return 0 if not result["errors"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     handlers = {
@@ -211,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         "replay": _cmd_replay,
         "tools": _cmd_tools,
         "skill": _cmd_skill,
+        "validate": _cmd_validate,
     }
     try:
         return handlers[args.command](args)
