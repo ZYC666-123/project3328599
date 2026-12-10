@@ -213,7 +213,11 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 ```
 
 覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
-切换期间状态、fallback 透传。
+切换期间状态（`enabling` + 并发 `E_BUSY`）、fallback 透传与清除（apply/unload）、
+`E_NOT_SUPPORTED` 与 `E_LOAD_FAIL` 失败回滚。切换、fallback 与错误码用例会自动以
+临时 socket 启动 `kernel/policy_service/server.py`（`--switch-ms` / `--fallback-on-start`
+/ `--unsupported` / `--fail-policy`），无需预先手动起服务；设置 `ACE_POLICY_SOCK` 时，
+同一套基础用例会额外跑在外部服务上。
 
 ### 6.1 数据格式门禁（A/C 用）
 
