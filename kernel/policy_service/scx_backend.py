@@ -423,13 +423,20 @@ class ScxBackend:
             started = time.monotonic()
             deadline = started + 3.0  # frozen interface contract: apply blocks at most 3 s
             if previous:
-                stop_budget = min(self.stop_timeout, max(0.01, deadline - time.monotonic()))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.02:
+                    return _error("E_BUSY", "apply budget is exhausted before stopping the previous scheduler")
+                stop_budget = min(self.stop_timeout, remaining)
                 if not self._stop_owned_locked(timeout=stop_budget):
                     return _error("E_BUSY", "previous scheduler did not detach; refusing a second load")
 
-            remaining = max(0.01, deadline - time.monotonic())
-            cleanup_budget = min(self.stop_timeout, max(0.05, remaining * 0.2))
-            startup_budget = min(self.startup_timeout, max(0.01, remaining - cleanup_budget))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                return _error("E_BUSY", "apply budget is exhausted before starting the target scheduler")
+            cleanup_budget = min(self.stop_timeout, max(0.01, remaining * 0.2))
+            startup_budget = min(self.startup_timeout, remaining - cleanup_budget)
+            if startup_budget <= 0:
+                return _error("E_BUSY", "no apply budget remains for scheduler startup")
             self._state = "enabling"
             ok, reason, _ = self._start_locked(
                 policy,
