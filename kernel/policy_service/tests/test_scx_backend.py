@@ -5,6 +5,7 @@ These tests never load a real BPF scheduler and do not require root.
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -193,6 +194,21 @@ class ScxBackendTests(unittest.TestCase):
         self.assertTrue(proc.killed)
         self.assertEqual(len(proc.wait_timeouts), 2)
         self.assertLessEqual(sum(proc.wait_timeouts), budget + 1e-9)
+
+    def test_d7_shell_launchers_pass_bash_syntax_check(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        for relative in (
+            "kernel/policy_service/run-scx.sh",
+            "kernel/policy_service/verify-d7-real.sh",
+        ):
+            script = repo_root / relative
+            result = subprocess.run(
+                ["bash", "-n", str(script)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, f"{relative}: {result.stderr}")
 
     def test_unknown_external_scheduler_is_never_unloaded_or_replaced(self):
         self.state_file.write_text("enabled\n", encoding="utf-8")
