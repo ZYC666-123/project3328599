@@ -5,20 +5,20 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 KERNEL="$(uname -r)"
-EXPECTED="\${ACE_EXPECTED_KERNEL:-6.12.119}"
-SOCKET="\${ACE_POLICY_SOCK:-/run/ace/policy.sock}"
-BIN_DIR="\${SCX_BIN_DIR:-/usr/bin}"
+EXPECTED="${ACE_EXPECTED_KERNEL:-6.12.119}"
+SOCKET="${ACE_POLICY_SOCK:-/run/ace/policy.sock}"
+BIN_DIR="${SCX_BIN_DIR:-/usr/bin}"
 
 [[ "$EUID" -eq 0 ]] || {
     echo "error: run as root (sudo)" >&2
     exit 1
 }
-[[ "\${ACE_ENABLE_REAL_SCX:-}" == "1" ]] || {
+[[ "${ACE_ENABLE_REAL_SCX:-}" == "1" ]] || {
     echo "error: real sched_ext is opt-in; set ACE_ENABLE_REAL_SCX=1 explicitly" >&2
     exit 1
 }
 
-if [[ "\${ACE_ALLOW_OTHER_KERNELS:-0}" != "1" && "$KERNEL" != "$EXPECTED"* ]]; then
+if [[ "${ACE_ALLOW_OTHER_KERNELS:-0}" != "1" && "$KERNEL" != "$EXPECTED"* ]]; then
     echo "error: expected kernel $EXPECTED, found $KERNEL; set ACE_ALLOW_OTHER_KERNELS=1 only for a deliberate compatibility test" >&2
     exit 1
 fi
@@ -55,7 +55,7 @@ ARGS=(
     --scx-bin-dir "$BIN_DIR"
     --expected-kernel "$EXPECTED"
 )
-if [[ "\${ACE_ALLOW_OTHER_KERNELS:-0}" == "1" ]]; then
+if [[ "${ACE_ALLOW_OTHER_KERNELS:-0}" == "1" ]]; then
     ARGS+=(--allow-other-kernels)
 fi
-exec python3 "\${ARGS[@]}"
+exec python3 "${ARGS[@]}"
