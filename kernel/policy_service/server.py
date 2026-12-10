@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""D2 Mock policy_service: HTTP/1.1 + JSON over Unix socket or local TCP."""
+"""ACE policy_service: D2 Mock by default, opt-in real D7 sched_ext backend."""
 from __future__ import annotations
 import argparse, copy, hashlib, json, logging, os, signal, socket, socketserver, stat, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -256,7 +256,7 @@ def main(argv=None):
         address = f"http://{args.host}:{args.port}"
     server.backend = backend
     logging.getLogger("ace.policy_service").info("listening on %s",address)
-    print(f"policy_service Mock listening on {address}",flush=True)
+    print(f"policy_service ({args.backend}) listening on {address}",flush=True)
     def _stop_on_sigterm(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
