@@ -3,15 +3,15 @@
 # L1 dev container: openEuler 24.03 userspace on the host's 6.12.x kernel.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
-DOCKER_BIN="\${DOCKER_BIN:-docker}"
-IMG="\${IMG:-ace-agent:dev}"
-CPUSET="\${CPUSET:-0-15}"       # P cores: 8 physical cores x HT (see docs/methodology.md)
-NAME="\${NAME:-ace-dev}"
-PRIVILEGED="\${PRIVILEGED:-1}"
-BUILD_IF_MISSING="\${BUILD_IF_MISSING:-0}"
+DOCKER_BIN="${DOCKER_BIN:-docker}"
+IMG="${IMG:-ace-agent:dev}"
+CPUSET="${CPUSET:-0-15}"       # P cores: 8 physical cores x HT (see docs/methodology.md)
+NAME="${NAME:-ace-dev}"
+PRIVILEGED="${PRIVILEGED:-1}"
+BUILD_IF_MISSING="${BUILD_IF_MISSING:-0}"
 
 die() {
     echo "error: $*" >&2
@@ -37,20 +37,20 @@ case "$HOST_KERNEL" in
 esac
 
 ARGS=("$@")
-if (( \${#ARGS[@]} == 0 )); then
+if (( ${#ARGS[@]} == 0 )); then
     ARGS=(--help)
 fi
 # Accept the documented form: docker/run-dev.sh agentctl run ...
-if [[ "\${ARGS[0]}" == "agentctl" ]]; then
-    ARGS=("\${ARGS[@]:1}")
+if [[ "${ARGS[0]}" == "agentctl" ]]; then
+    ARGS=("${ARGS[@]:1}")
 fi
 
 # Short profile aliases are resolved inside the mounted repository.
-for ((i = 0; i < \${#ARGS[@]}; i++)); do
-    case "\${ARGS[$i]}" in
+for ((i = 0; i < ${#ARGS[@]}; i++)); do
+    case "${ARGS[$i]}" in
         --profile)
-            if (( i + 1 < \${#ARGS[@]} )); then
-                profile="\${ARGS[$((i + 1))]}"
+            if (( i + 1 < ${#ARGS[@]} )); then
+                profile="${ARGS[$((i + 1))]}"
                 case "$profile" in
                     l1|l1.yaml) ARGS[$((i + 1))]="config/profiles/l1.yaml" ;;
                     l3|l3.yaml) ARGS[$((i + 1))]="config/profiles/l3.yaml" ;;
@@ -59,7 +59,7 @@ for ((i = 0; i < \${#ARGS[@]}; i++)); do
             fi
             ;;
         --profile=*)
-            profile="\${ARGS[$i]#--profile=}"
+            profile="${ARGS[$i]#--profile=}"
             case "$profile" in
                 l1|l1.yaml) ARGS[$i]="--profile=config/profiles/l1.yaml" ;;
                 l3|l3.yaml) ARGS[$i]="--profile=config/profiles/l3.yaml" ;;
@@ -74,7 +74,7 @@ TTY_ARGS=()
 if [[ -t 0 && -t 1 ]]; then
     TTY_ARGS=(-it)
 fi
-RUN_ARGS+=("\${TTY_ARGS[@]}")
+RUN_ARGS+=("${TTY_ARGS[@]}")
 
 if [[ "$PRIVILEGED" == "1" ]]; then
     RUN_ARGS+=(--privileged --cgroupns=host)
@@ -116,4 +116,4 @@ RUN_ARGS+=(
     --name "$NAME"
 )
 
-exec "$DOCKER_BIN" "\${RUN_ARGS[@]}" "$IMG" "\${ARGS[@]}"
+exec "$DOCKER_BIN" "${RUN_ARGS[@]}" "$IMG" "${ARGS[@]}"
