@@ -138,9 +138,11 @@ class BackendContract:
         self.assertIsNotNone(result.switch_ms)
 
     def test_apply_is_idempotent(self) -> None:
-        first = self.backend.apply("scx_rusty", {"slice_us": 1000})
+        # Empty params is the only portable choice: D7 rejects non-empty params
+        # because every advertised policy has an empty params_schema.
+        first = self.backend.apply("scx_rusty", {})
         self.assertTrue(first.ok, first.error)
-        second = self.backend.apply("scx_rusty", {"slice_us": 1000})
+        second = self.backend.apply("scx_rusty", {})
         self.assertTrue(second.ok, second.error)
         self.assertEqual(second.switch_ms, 0)
 
