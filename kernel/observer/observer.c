@@ -448,7 +448,7 @@ int main(int argc, char **argv)
         fprintf(output,
                 "{\"ts\":%" PRIu64 ",\"window_ms\":1000,\"util\":%.4f,"
                 "\"nr_running\":%.3f,\"runq_p99_us\":%" PRIu64 ","
-                "\"wakeup_rate\":%" PRIu64 ",\"ctx_switch_rate\":%" PRIu64 ","
+                "\"wakeup_rate\":%.1f,\"ctx_switch_rate\":%.1f,"
                 "\"psi_cpu_some\":%.4f,\"psi_io_some\":%.4f,\"cgroups\":[",
                 (uint64_t)ts_ms, util, nr_running, (uint64_t)latency_p99,
                 wakeup_rate, ctx_switch_rate, psi_cpu, psi_io);
