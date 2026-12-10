@@ -142,7 +142,7 @@ static double read_psi_avg10(const char *path)
             continue;
         field = strstr(line, "avg10=");
         if (field)
-            value = strtod(field + 6, NULL);
+            value = strtod(field + 6, NULL) / 100.0;
         break;
     }
     fclose(file);
@@ -296,7 +296,6 @@ int main(int argc, char **argv)
     bool have_cgroup = false;
     int cpu_count, counters_fd, option, result = 1;
     FILE *output = NULL;
-    int index;
 
     for (option = 1; option < argc; option++) {
         if (strcmp(argv[option], "--output") == 0 && option + 1 < argc) {
@@ -377,13 +376,16 @@ int main(int argc, char **argv)
         __u64 wakeup_delta, switch_delta, usage_delta;
         __u64 latency_p99;
         double util = 0.0, nr_running, psi_cpu, psi_io;
+        double elapsed_seconds, wakeup_rate, ctx_switch_rate;
+        struct timespec window_start;
         __u64 total_delta, idle_delta, ts_ms;
         char current_cgroup_name[256] = {0};
         unsigned int current_cgroup_weight = 0;
         bool current_has_cgroup;
         int sample;
 
-        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        clock_gettime(CLOCK_MONOTONIC, &window_start);
+        deadline = window_start;
         for (sample = 0; sample < SUBSAMPLES && running; sample++) {
             int sleep_result;
             add_100ms(&deadline);
@@ -425,17 +427,23 @@ int main(int argc, char **argv)
                            ? current_wakeups - previous_wakeups : current_wakeups;
         switch_delta = current_switches >= previous_switches
                            ? current_switches - previous_switches : current_switches;
-        usage_delta = current_has_cgroup
-                          ? (current_cgroup_usage >= previous_cgroup_usage
-                                 ? current_cgroup_usage - previous_cgroup_usage
-                                 : current_cgroup_usage)
-                          : 0;
+        usage_delta = 0;
+        if (current_has_cgroup && have_cgroup) {
+            usage_delta = current_cgroup_usage >= previous_cgroup_usage
+                              ? current_cgroup_usage - previous_cgroup_usage
+                              : current_cgroup_usage;
+        }
         latency_p99 = percentile_99_us(&samples);
         psi_cpu = read_psi_avg10("/proc/pressure/cpu");
         psi_io = read_psi_avg10("/proc/pressure/io");
 
         clock_gettime(CLOCK_MONOTONIC, &monotonic);
-        ts_ms = (epoch_offset_ns + (__s64)timespec_ns(&monotonic)) / 1000000ULL;
+        elapsed_seconds = (double)(timespec_ns(&monotonic) - timespec_ns(&window_start)) / 1000000000.0;
+        if (elapsed_seconds <= 0.0)
+            elapsed_seconds = 1.0;
+        wakeup_rate = (double)wakeup_delta / elapsed_seconds;
+        ctx_switch_rate = (double)switch_delta / elapsed_seconds;
+        ts_ms = (uint64_t)((epoch_offset_ns + (__s64)timespec_ns(&monotonic)) / 1000000LL);
 
         fprintf(output,
                 "{\"ts\":%" PRIu64 ",\"window_ms\":1000,\"util\":%.4f,"
@@ -443,7 +451,7 @@ int main(int argc, char **argv)
                 "\"wakeup_rate\":%" PRIu64 ",\"ctx_switch_rate\":%" PRIu64 ","
                 "\"psi_cpu_some\":%.4f,\"psi_io_some\":%.4f,\"cgroups\":[",
                 (uint64_t)ts_ms, util, nr_running, (uint64_t)latency_p99,
-                (uint64_t)wakeup_delta, (uint64_t)switch_delta, psi_cpu, psi_io);
+                wakeup_rate, ctx_switch_rate, psi_cpu, psi_io);
 
         if (current_has_cgroup) {
             fputs("{\"name\":", output);
@@ -465,10 +473,8 @@ int main(int argc, char **argv)
         } else {
             have_cgroup = false;
         }
-        (void)have_cgroup;
+        have_cgroup = current_has_cgroup;
         samples.length = 0;
-        index++;
-        (void)index;
     }
 
     result = 0;
