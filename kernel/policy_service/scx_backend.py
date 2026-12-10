@@ -213,8 +213,10 @@ class ScxBackend:
     def _start_locked(self, policy: str) -> tuple[bool, str | None, int]:
         binary = self._binary(policy)
         if not binary:
+            self._state = "disabled"
             return False, f"{policy} executable not found or not executable", 0
         if self._kernel_state() != "disabled":
+            self._state = "disabled"
             return False, "sched_ext is not disabled before scheduler launch", 0
 
         try:
@@ -254,15 +256,23 @@ class ScxBackend:
                 reason = f"{policy} exited before registration (exit={return_code}, state={state}, ops={ops})"
                 self._terminate_process(proc)
                 self._wait_kernel_state("disabled", self.stop_timeout)
-                self._clear_owned()
-                self._state = "disabled"
+                stopped = self._wait_kernel_state("disabled", self.stop_timeout)
+                if stopped:
+                    self._clear_owned()
+                    self._state = "disabled"
+                else:
+                    self._state = "enabled"
                 return False, reason, int((time.monotonic() - started) * 1000)
             if state == "enabled" and ops not in {expected_ops, policy}:
                 reason = f"kernel registered unexpected sched_ext ops={ops!r} for {policy}"
                 self._terminate_process(proc)
                 self._wait_kernel_state("disabled", self.stop_timeout)
-                self._clear_owned()
-                self._state = "disabled"
+                stopped = self._wait_kernel_state("disabled", self.stop_timeout)
+                if stopped:
+                    self._clear_owned()
+                    self._state = "disabled"
+                else:
+                    self._state = "enabled"
                 return False, reason, int((time.monotonic() - started) * 1000)
             time.sleep(self.poll_interval)
 
@@ -310,8 +320,9 @@ class ScxBackend:
             self._clear_owned()
             self._state = "disabled"
         else:
-            # Keep the service conservative; future apply calls will return E_BUSY.
-            self._state = "disabled"
+            # Keep ownership information and report enabled until sysfs confirms
+            # that the kernel detached; future apply calls will be rejected.
+            self._state = "enabled"
 
     def _monitor_loop(self) -> None:
         while not self._stop_monitor.wait(self.watchdog_interval):
