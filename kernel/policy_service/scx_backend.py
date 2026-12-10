@@ -179,7 +179,7 @@ class ScxBackend:
             return
 
         remaining = max(0.0, deadline - time.monotonic())
-        graceful_wait = remaining * 0.6
+        graceful_wait = remaining * 0.5
         if graceful_wait > 0:
             try:
                 proc.wait(timeout=graceful_wait)
@@ -229,7 +229,7 @@ class ScxBackend:
         proc = self._proc
         if proc is None:
             return self._kernel_state() == "disabled"
-        budget = self.stop_timeout if timeout is None else max(0.01, timeout)
+        budget = self.stop_timeout if timeout is None else max(0.0, timeout)
         deadline = time.monotonic() + budget
         self._state = "disabling"
         self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()))
