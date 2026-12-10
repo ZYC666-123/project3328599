@@ -1,7 +1,7 @@
-# policy_service Mock（A 侧 D2 交付）
+# policy_service（A 侧 D2 Mock + D7 真实 sched_ext）
 
 **项目：** ACE — 面向 openEuler 的自适应资源管控  
-**接口依据：** \`docs/interface.md\` v0.1（2026-11-30）  
+**接口依据：** \`docs/interface.md\` v0.2（2026-12-10）  
 **归属：** \`kernel/policy_service/\`（负责人 A）  
 **依赖：** Python 3 标准库，无第三方依赖
 
@@ -89,3 +89,10 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 \`\`\`
 
 **D2 Mock 仍为默认模式；D7 真实 sched_ext 后端已集成，必须显式使用 `--backend scx --enable-real-scx` 启用。** 真实调度器加载、热切换、回滚与 watchdog 状态监测见 `D7.md`。真实内核验收请在指定 openEuler 6.12.119 目标机执行 `verify-d7-real.sh`；本地 Mock/假 sysfs 测试不替代真机验收。
+
+## D7 真实 sched_ext
+
+- 目标环境、热切换、失败回滚和 watchdog 说明：`D7.md`。
+- 显式启动：`sudo ACE_ENABLE_REAL_SCX=1 ACE_EXPECTED_KERNEL=6.12.119 SCX_BIN_DIR=/usr/bin bash kernel/policy_service/run-scx.sh`。
+- P1-0 真机验收：在另一终端执行 `sudo ACE_ENABLE_REAL_SCX=1 bash kernel/policy_service/verify-d7-real.sh`。
+- 真机证据保存在 `/var/log/ace/d7-acceptance/`，不提交到仓库。CI 假 sysfs 测试不能代替目标机验证。
