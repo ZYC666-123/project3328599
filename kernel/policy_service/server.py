@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """D2 Mock policy_service: HTTP/1.1 + JSON over Unix socket or local TCP."""
 from __future__ import annotations
-import argparse, copy, hashlib, json, logging, os, socket, socketserver, stat, sys, threading, time
+import argparse, copy, hashlib, json, logging, os, signal, socket, socketserver, stat, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from scx_backend import ScxBackend
 
 POLICIES = (
     {"name":"scx_simple","version":"1.0","switch_cost_ms":500,"params_schema":{}},
@@ -202,8 +204,18 @@ def configure_logging(path):
     logger.addHandler(handler)
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="ACE policy_service D2 Mock")
+    parser = argparse.ArgumentParser(description="ACE policy_service (D2 Mock / D7 real sched_ext)")
     parser.add_argument("--transport",choices=("unix","tcp"),default="unix")
+    parser.add_argument("--backend",choices=("mock","scx"),default="mock",help="mock (safe default) or real sched_ext backend")
+    parser.add_argument("--enable-real-scx",action="store_true",help="required explicit opt-in for privileged scheduler operations")
+    parser.add_argument("--scx-bin-dir",default="/usr/bin")
+    parser.add_argument("--scx-sysfs-root",default="/sys/kernel/sched_ext")
+    parser.add_argument("--scx-btf-path",default="/sys/kernel/btf/vmlinux")
+    parser.add_argument("--scx-log-dir",default="/var/log/ace/scx")
+    parser.add_argument("--scx-startup-timeout",type=float,default=12.0)
+    parser.add_argument("--scx-stop-timeout",type=float,default=5.0)
+    parser.add_argument("--expected-kernel",default="6.12.119")
+    parser.add_argument("--allow-other-kernels",action="store_true",help="disable the 6.12.119 guard for a deliberate compatibility test")
     parser.add_argument("--socket",default=os.environ.get("ACE_POLICY_SOCK","/run/ace/policy.sock"))
     parser.add_argument("--host",default="127.0.0.1")
     parser.add_argument("--port",type=int,default=8718)
@@ -214,7 +226,27 @@ def main(argv=None):
     parser.add_argument("--log-file",default=os.environ.get("ACE_POLICY_LOG","/var/log/ace/policy_service.log"))
     args = parser.parse_args(argv)
     configure_logging(args.log_file)
-    backend = PolicyBackend(args.switch_ms,not args.unsupported,set(args.fail_policy),args.fallback_on_start)
+    if args.backend == "scx":
+        if not args.enable_real_scx:
+            parser.error("--backend scx requires explicit --enable-real-scx")
+        if args.unsupported or args.fail_policy or args.fallback_on_start:
+            parser.error("mock fault-injection flags cannot be combined with --backend scx")
+        try:
+            backend = ScxBackend(
+                bin_dir=args.scx_bin_dir,
+                sysfs_root=args.scx_sysfs_root,
+                btf_path=args.scx_btf_path,
+                expected_kernel=None if args.allow_other_kernels else args.expected_kernel,
+                log_dir=args.scx_log_dir,
+                startup_timeout=args.scx_startup_timeout,
+                stop_timeout=args.scx_stop_timeout,
+            )
+        except (PermissionError, ValueError) as exc:
+            parser.error(str(exc))
+    else:
+        if args.enable_real_scx or args.allow_other_kernels:
+            parser.error("--enable-real-scx/--allow-other-kernels require --backend scx")
+        backend = PolicyBackend(args.switch_ms,not args.unsupported,set(args.fail_policy),args.fallback_on_start)
     if args.transport == "unix":
         prepare_socket(args.socket)
         server = ThreadingUnixHTTPServer(args.socket,RequestHandler)
@@ -225,11 +257,17 @@ def main(argv=None):
     server.backend = backend
     logging.getLogger("ace.policy_service").info("listening on %s",address)
     print(f"policy_service Mock listening on {address}",flush=True)
+    def _stop_on_sigterm(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
-        print("\nstopping policy_service Mock",flush=True)
+        print("\nstopping policy_service",flush=True)
     finally:
+        close = getattr(backend, "close", None)
+        if callable(close):
+            close()
         server.server_close()
         if args.transport == "unix":
             Path(args.socket).unlink(missing_ok=True)

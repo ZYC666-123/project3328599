@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+name: kernel-d7-tests
+
+on:
+  push:
+    paths:
+      - "kernel/policy_service/**"
+      - ".github/workflows/kernel-d7.yml"
+  pull_request:
+    paths:
+      - "kernel/policy_service/**"
+      - ".github/workflows/kernel-d7.yml"
+
+jobs:
+  d7-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile policy service
+        run: python -m compileall -q kernel/policy_service
+      - name: D7 fake-sysfs tests (no privileged kernel operations)
+        run: python -m unittest discover -s kernel/policy_service/tests -v
