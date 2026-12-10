@@ -469,9 +469,6 @@ int main(int argc, char **argv)
             previous_cgroup_usage = current_cgroup_usage;
             cgroup_weight = current_cgroup_weight;
             snprintf(cgroup_name, sizeof(cgroup_name), "%s", current_cgroup_name);
-            have_cgroup = true;
-        } else {
-            have_cgroup = false;
         }
         have_cgroup = current_has_cgroup;
         samples.length = 0;
