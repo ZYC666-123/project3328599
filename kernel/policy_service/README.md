@@ -88,4 +88,4 @@ python3 -m unittest tests.contract.test_backend -v
 ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_backend -v
 \`\`\`
 
-**本次交付为 D2 Mock；真实 SCX 加载/卸载、内核 watchdog 事件订阅及 D7 loader 回滚不在本模块范围内。**
+**D2 Mock 仍为默认模式；D7 真实 sched_ext 后端已集成，必须显式使用 `--backend scx --enable-real-scx` 启用。** 真实调度器加载、热切换、回滚与 watchdog 状态监测见 `D7.md`。真实内核验收请在指定 openEuler 6.12.119 目标机执行 `verify-d7-real.sh`；本地 Mock/假 sysfs 测试不替代真机验收。
