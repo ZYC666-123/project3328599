@@ -87,21 +87,22 @@ class ScxBackendTests(unittest.TestCase):
         self.backend = self.make_backend()
 
     def make_backend(self, **kwargs):
-        return ScxBackend(
-            bin_dir=str(self.bin_dir),
-            sysfs_root=str(self.sysfs),
-            btf_path=str(self.btf),
-            expected_kernel="6.12.119",
-            kernel_release="6.12.119-test",
-            log_dir=str(Path(self.tmp.name) / "logs"),
-            startup_timeout=0.05,
-            stop_timeout=0.05,
-            poll_interval=0.001,
-            popen_factory=self.factory,
-            require_root=False,
-            start_monitor=False,
-            **kwargs,
-        )
+        options = {
+            "bin_dir": str(self.bin_dir),
+            "sysfs_root": str(self.sysfs),
+            "btf_path": str(self.btf),
+            "expected_kernel": "6.12.119",
+            "kernel_release": "6.12.119-test",
+            "log_dir": str(Path(self.tmp.name) / "logs"),
+            "startup_timeout": 0.05,
+            "stop_timeout": 0.05,
+            "poll_interval": 0.001,
+            "popen_factory": self.factory,
+            "require_root": False,
+            "start_monitor": False,
+        }
+        options.update(kwargs)
+        return ScxBackend(**options)
 
     def tearDown(self):
         self.backend.close()
