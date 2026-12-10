@@ -42,8 +42,8 @@ class ScxBackend:
         btf_path: str = "/sys/kernel/btf/vmlinux",
         expected_kernel: str | None = "6.12.119",
         log_dir: str = "/var/log/ace/scx",
-        startup_timeout: float = 12.0,
-        stop_timeout: float = 5.0,
+        startup_timeout: float = 2.0,
+        stop_timeout: float = 0.5,
         poll_interval: float = 0.1,
         watchdog_interval: float = 0.5,
         popen_factory: Callable = subprocess.Popen,
@@ -162,17 +162,18 @@ class ScxBackend:
             except OSError:
                 pass
 
-    def _terminate_process(self, proc) -> None:
+    def _terminate_process(self, proc, timeout: float | None = None) -> None:
         if proc is None or proc.poll() is not None:
             return
+        wait_timeout = self.stop_timeout if timeout is None else max(0.01, timeout)
         try:
             proc.terminate()
-            proc.wait(timeout=self.stop_timeout)
+            proc.wait(timeout=wait_timeout)
         except subprocess.TimeoutExpired:
-            LOG.error("scheduler process did not stop in %.1fs; sending SIGKILL", self.stop_timeout)
+            LOG.error("scheduler process did not stop in %.1fs; sending SIGKILL", wait_timeout)
             proc.kill()
             try:
-                proc.wait(timeout=self.stop_timeout)
+                proc.wait(timeout=wait_timeout)
             except subprocess.TimeoutExpired:
                 LOG.exception("scheduler process remained after SIGKILL")
         except ProcessLookupError:
@@ -193,13 +194,15 @@ class ScxBackend:
         self._enabled_at = None
         self._close_log()
 
-    def _stop_owned_locked(self) -> bool:
+    def _stop_owned_locked(self, timeout: float | None = None) -> bool:
         proc = self._proc
         if proc is None:
             return self._kernel_state() == "disabled"
+        budget = self.stop_timeout if timeout is None else max(0.01, timeout)
+        deadline = time.monotonic() + budget
         self._state = "disabling"
-        self._terminate_process(proc)
-        stopped = self._wait_kernel_state("disabled", self.stop_timeout)
+        self._terminate_process(proc, timeout=max(0.01, deadline - time.monotonic()))
+        stopped = self._wait_kernel_state("disabled", max(0.0, deadline - time.monotonic()))
         if not stopped:
             # Keep ownership information: never launch a second scheduler while
             # the kernel still reports the previous one as active.
@@ -210,7 +213,13 @@ class ScxBackend:
         self._state = "disabled"
         return True
 
-    def _start_locked(self, policy: str) -> tuple[bool, str | None, int]:
+    def _start_locked(
+        self,
+        policy: str,
+        *,
+        startup_timeout: float | None = None,
+        cleanup_timeout: float | None = None,
+    ) -> tuple[bool, str | None, int]:
         binary = self._binary(policy)
         if not binary:
             self._state = "disabled"
@@ -238,7 +247,9 @@ class ScxBackend:
         self._active_policy = policy
         self._active_params = {}
         started = time.monotonic()
-        deadline = started + self.startup_timeout
+        start_budget = self.startup_timeout if startup_timeout is None else max(0.01, startup_timeout)
+        cleanup_budget = self.stop_timeout if cleanup_timeout is None else max(0.01, cleanup_timeout)
+        deadline = started + start_budget
         expected_ops = policy.removeprefix("scx_")
 
         while time.monotonic() < deadline:
@@ -254,9 +265,9 @@ class ScxBackend:
                 return True, None, elapsed_ms
             if return_code is not None:
                 reason = f"{policy} exited before registration (exit={return_code}, state={state}, ops={ops})"
-                self._terminate_process(proc)
-                self._wait_kernel_state("disabled", self.stop_timeout)
-                stopped = self._wait_kernel_state("disabled", self.stop_timeout)
+                cleanup_deadline = time.monotonic() + cleanup_budget
+                self._terminate_process(proc, timeout=max(0.01, cleanup_deadline - time.monotonic()))
+                stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
                 if stopped:
                     self._clear_owned()
                     self._state = "disabled"
@@ -265,9 +276,9 @@ class ScxBackend:
                 return False, reason, int((time.monotonic() - started) * 1000)
             if state == "enabled" and ops not in {expected_ops, policy}:
                 reason = f"kernel registered unexpected sched_ext ops={ops!r} for {policy}"
-                self._terminate_process(proc)
-                self._wait_kernel_state("disabled", self.stop_timeout)
-                stopped = self._wait_kernel_state("disabled", self.stop_timeout)
+                cleanup_deadline = time.monotonic() + cleanup_budget
+                self._terminate_process(proc, timeout=max(0.01, cleanup_deadline - time.monotonic()))
+                stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
                 if stopped:
                     self._clear_owned()
                     self._state = "disabled"
@@ -276,9 +287,10 @@ class ScxBackend:
                 return False, reason, int((time.monotonic() - started) * 1000)
             time.sleep(self.poll_interval)
 
-        reason = f"{policy} did not register within {self.startup_timeout:.1f}s"
-        self._terminate_process(proc)
-        stopped = self._wait_kernel_state("disabled", self.stop_timeout)
+        reason = f"{policy} did not register within {start_budget:.1f}s"
+        cleanup_deadline = time.monotonic() + cleanup_budget
+        self._terminate_process(proc, timeout=max(0.01, cleanup_deadline - time.monotonic()))
+        stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
         if stopped:
             self._clear_owned()
             self._state = "disabled"
@@ -378,25 +390,45 @@ class ScxBackend:
 
             previous = self._active_policy if self._state == "enabled" else None
             started = time.monotonic()
-            if previous and not self._stop_owned_locked():
-                return _error("E_BUSY", "previous scheduler did not detach; refusing a second load")
+            deadline = started + 3.0  # frozen interface contract: apply blocks at most 3 s
+            if previous:
+                stop_budget = min(self.stop_timeout, max(0.01, deadline - time.monotonic()))
+                if not self._stop_owned_locked(timeout=stop_budget):
+                    return _error("E_BUSY", "previous scheduler did not detach; refusing a second load")
 
+            remaining = max(0.01, deadline - time.monotonic())
+            cleanup_budget = min(self.stop_timeout, max(0.05, remaining * 0.2))
+            startup_budget = min(self.startup_timeout, max(0.01, remaining - cleanup_budget))
             self._state = "enabling"
-            ok, reason, _ = self._start_locked(policy)
+            ok, reason, _ = self._start_locked(
+                policy,
+                startup_timeout=startup_budget,
+                cleanup_timeout=cleanup_budget,
+            )
             if ok:
                 elapsed = int((time.monotonic() - started) * 1000)
                 return {"ok": True, "ops": policy, "switch_ms": elapsed, "state": "enabled"}
 
             rollback_message = ""
-            if previous and self._kernel_state() == "disabled":
-                self._state = "enabling"
-                restored, restore_error, _ = self._start_locked(previous)
-                if restored:
-                    rollback_message = f"; previous policy {previous} restored"
-                    LOG.warning("policy switch failed; rolled back to %s", previous)
+            remaining = deadline - time.monotonic()
+            if previous and self._kernel_state() == "disabled" and remaining > 0.1:
+                rollback_cleanup = min(self.stop_timeout, max(0.05, remaining * 0.2))
+                rollback_startup = min(self.startup_timeout, remaining - rollback_cleanup)
+                if rollback_startup > 0.05:
+                    self._state = "enabling"
+                    restored, restore_error, _ = self._start_locked(
+                        previous,
+                        startup_timeout=rollback_startup,
+                        cleanup_timeout=rollback_cleanup,
+                    )
+                    if restored:
+                        rollback_message = f"; previous policy {previous} restored"
+                        LOG.warning("policy switch failed; rolled back to %s", previous)
+                    else:
+                        rollback_message = f"; rollback to {previous} also failed: {restore_error}"
+                        LOG.critical("policy switch and rollback both failed: %s", rollback_message)
                 else:
-                    rollback_message = f"; rollback to {previous} also failed: {restore_error}"
-                    LOG.critical("policy switch and rollback both failed: %s", rollback_message)
+                    rollback_message = f"; rollback to {previous} skipped because the 3 s apply budget expired"
             return _error("E_LOAD_FAIL", f"{reason}{rollback_message}")
 
     def unload(self) -> dict:
