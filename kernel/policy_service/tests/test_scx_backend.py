@@ -164,6 +164,36 @@ class ScxBackendTests(unittest.TestCase):
         self.assertEqual(self.backend.apply("scx_simple", {"arbitrary": "value"})["error"]["code"], "E_PARAM")
         self.assertEqual(self.backend.apply("scx_lavd", {})["error"]["code"], "E_PARAM")
 
+    def test_process_termination_shares_one_deadline_for_term_and_kill(self):
+        import subprocess
+
+        class StubbornProcess:
+            def __init__(self):
+                self.killed = False
+                self.wait_timeouts = []
+
+            def poll(self):
+                return -9 if self.killed else None
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                self.killed = True
+
+            def wait(self, timeout=None):
+                self.wait_timeouts.append(timeout)
+                if not self.killed:
+                    raise subprocess.TimeoutExpired("scx_simple", timeout)
+                return -9
+
+        proc = StubbornProcess()
+        budget = 0.05
+        self.backend._terminate_process(proc, timeout=budget)
+        self.assertTrue(proc.killed)
+        self.assertEqual(len(proc.wait_timeouts), 2)
+        self.assertLessEqual(sum(proc.wait_timeouts), budget + 1e-9)
+
     def test_unknown_external_scheduler_is_never_unloaded_or_replaced(self):
         self.state_file.write_text("enabled\n", encoding="utf-8")
         self.ops_file.write_text("foreign\n", encoding="utf-8")
