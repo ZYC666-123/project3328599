@@ -5,19 +5,22 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 from .backend import BackendError, SchedulerBackend
 from .cgroup import DegradationController, NoopDegradation
 from .decisions import DecisionLog
 from .models import ApplyResult, ErrorCode, Observation
 from .observer import Observer
-from .router import Router
+from .router import Router, RouterConfig
 from .verification import (
     PendingVerification,
     VerificationConfig,
     VerificationResult,
     Verifier,
 )
+
+ReloadLoader = Callable[[], tuple[RouterConfig, VerificationConfig]]
 
 
 @dataclass
@@ -41,6 +44,7 @@ class AgentLoop:
         echo: bool = True,
         degradation: DegradationController | None = None,
         verification: VerificationConfig | None = None,
+        reload_loader: ReloadLoader | None = None,
     ):
         self.backend = backend
         self.observer = observer
@@ -51,6 +55,27 @@ class AgentLoop:
         self.degradation = degradation or NoopDegradation()
         self.verifier = Verifier(verification)
         self._pending_verification: PendingVerification | None = None
+        self._reload_loader = reload_loader
+        self._reload_requested = False
+
+    def request_reload(self) -> None:
+        """Ask the loop to re-read routing settings at the next window boundary."""
+        self._reload_requested = True
+
+    def _maybe_reload(self) -> None:
+        if not self._reload_requested:
+            return
+        self._reload_requested = False
+        if self._reload_loader is None:
+            return
+        try:
+            router_config, verification = self._reload_loader()
+        except Exception as exc:  # A bad edit must not stop the running loop.
+            self._say(f"profile reload failed, keeping current settings: {exc}")
+            return
+        self.router.reload_config(router_config)
+        self.verifier.config = verification
+        self._say("profile reloaded; new thresholds apply to future decisions")
 
     def run(self, steps: int | None = None, interval_s: float | None = None) -> LoopStats:
         interval = interval_s if interval_s is not None else self.interval_ms / 1000
@@ -58,6 +83,7 @@ class AgentLoop:
         degraded = False
 
         while steps is None or stats.windows < steps:
+            self._maybe_reload()
             stats.windows += 1
             observation = self.observer.next_observation()
             if observation is None:

@@ -58,6 +58,10 @@ python3 -m agent.cli run --profile config/profiles/l1.yaml --steps 30 --interval
 # 跑契约与路由测试
 python3 -m unittest discover -s tests -v
 
+# 运行中热加载路由/验效参数（SIGHUP，不重启进程、不丢驻留状态）
+python3 -m agent.cli run --profile config/profiles/l1.yaml --steps 60 --interval 0.1 &
+kill -HUP <pid>
+
 # 查看 Tool 契约 / 运行 YAML 技能
 python3 -m agent.cli tools list
 python3 -m agent.cli skill run handle_latency_spike --profile config/profiles/l1.yaml

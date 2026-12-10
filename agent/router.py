@@ -179,6 +179,16 @@ class Router:
         self._pending_count = 0
         self._snapshot = None
 
+    def reload_config(self, config: RouterConfig) -> None:
+        """Swap thresholds at runtime without losing the current class or dwell.
+
+        Pending confirm windows are discarded: they were counted against the old
+        thresholds and must not carry over into the new ones.
+        """
+        self.config = config
+        self._pending = None
+        self._pending_count = 0
+
     def force_current(self, load_class: LoadClass) -> None:
         """Replay only: pin router state to the recorded pre-decision class."""
         self.current = load_class

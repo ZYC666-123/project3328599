@@ -54,8 +54,12 @@ def observer_from_profile(profile: dict) -> Observer:
     raise ValueError(f"unknown observer kind: {kind}")
 
 
+def router_config_from_profile(profile: dict) -> RouterConfig:
+    return RouterConfig.from_dict(profile.get("router"))
+
+
 def router_from_profile(profile: dict) -> Router:
-    return Router(RouterConfig.from_dict(profile.get("router")))
+    return Router(router_config_from_profile(profile))
 
 
 def degradation_from_profile(profile: dict) -> DegradationController:
