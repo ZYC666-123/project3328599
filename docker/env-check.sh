@@ -3,7 +3,7 @@
 # D4 host preflight + reproducible environment fingerprint.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 STRICT=0
 OUT="$REPO_ROOT/results/env-fingerprint.json"
