@@ -51,6 +51,7 @@ class TestAgentLoop(unittest.TestCase):
             self.assertEqual(stats.windows, 30)
             self.assertEqual(stats.decisions, 5)
             self.assertEqual(stats.failed, 0)
+            self.assertEqual(stats.rollbacks, 0)
             self.assertFalse(stats.degraded)
             policies = [record["policy_to"] for record in read_decisions(path)]
             self.assertEqual(

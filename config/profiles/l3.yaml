@@ -35,5 +35,12 @@ router:
     mixed: scx_bpfland
     idle: scx_simple
 
+# 切换后劣化保护；默认关闭，在 L3 真实负载上确认阈值后再启用。
+verification:
+  enabled: false
+  warmup_windows: 1
+  sample_windows: 3
+  max_regression_pct: 15
+
 paths:
   decisions: results/decisions.jsonl

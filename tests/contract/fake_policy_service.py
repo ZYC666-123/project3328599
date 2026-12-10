@@ -60,13 +60,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._not_found()
 
 
+class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
 class FakePolicyService:
-    def __init__(self) -> None:
+    def __init__(self, switch_ms: int = 0) -> None:
         self._dir = tempfile.TemporaryDirectory()
         self.path = os.path.join(self._dir.name, "policy.sock")
-        self.backend = MockBackend(switch_ms=0)
+        self.backend = MockBackend(switch_ms=switch_ms)
         handler = type("Handler", (_Handler,), {"backend": self.backend})
-        self._server = socketserver.UnixStreamServer(self.path, handler)
+        self._server = _ThreadingUnixServer(self.path, handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     def start(self) -> None:

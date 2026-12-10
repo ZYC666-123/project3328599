@@ -37,7 +37,7 @@ _DECISION_FIELDS = (
 )
 
 _LOAD_CLASSES = {"idle", "latency", "throughput", "mixed"}
-_TRIGGERS = {"router", "fallback", "degraded", "manual"}
+_TRIGGERS = {"router", "fallback", "degraded", "manual", "rollback"}
 
 
 def _is_int(value: Any) -> bool:
@@ -156,6 +156,33 @@ def _validate_degradation(degradation: Any) -> list[str]:
     return errors
 
 
+def _validate_verification(verification: Any) -> list[str]:
+    if not isinstance(verification, dict):
+        return ["verification must be an object"]
+    errors: list[str] = []
+    if "ok" not in verification or not isinstance(verification["ok"], bool):
+        errors.append("verification.ok must be a boolean")
+    if "reason" in verification and not isinstance(verification["reason"], str):
+        errors.append("verification.reason must be a string")
+    checks = verification.get("checks")
+    if not isinstance(checks, list) or not checks:
+        errors.append("verification.checks must be a non-empty array")
+        return errors
+    for index, check in enumerate(checks):
+        prefix = f"verification.checks[{index}]"
+        if not isinstance(check, dict):
+            errors.append(f"{prefix} must be an object")
+            continue
+        if not isinstance(check.get("metric"), str):
+            errors.append(f"{prefix}.metric must be a string")
+        for name in ("baseline", "observed", "threshold"):
+            if not _is_number(check.get(name)):
+                errors.append(f"{prefix}.{name} must be a number")
+        if not isinstance(check.get("ok"), bool):
+            errors.append(f"{prefix}.ok must be a boolean")
+    return errors
+
+
 def validate_decision_dict(data: Any) -> list[str]:
     """Validate one decision record against docs/interface.md §3."""
     if not isinstance(data, dict):
@@ -232,6 +259,16 @@ def validate_decision_dict(data: Any) -> list[str]:
             errors.append(f"{trigger} record must set apply")
         if data.get("degraded") is True:
             errors.append(f"{trigger} record must not set degraded=true")
+
+    if trigger == "rollback":
+        if not isinstance(data.get("apply"), dict):
+            errors.append("rollback record must set apply")
+        if data.get("degraded") is True:
+            errors.append("rollback record must not set degraded=true")
+        if "verification" not in data:
+            errors.append("rollback record must set verification")
+        else:
+            errors.extend(_validate_verification(data["verification"]))
 
     if trigger in ("fallback", "degraded"):
         if data.get("degraded") is not True:

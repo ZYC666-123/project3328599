@@ -164,18 +164,30 @@ class Router:
         self._pending_count = 0
         return decision
 
-    def rollback(self) -> None:
-        """Undo the last decision when the backend failed to apply it.
+    def rollback(self, ts: int | None = None) -> None:
+        """Undo the last decision after an apply or verification failure.
 
         The confirm counter is reset so a retry needs fresh evidence instead of
-        hammering a failing backend on the next window.
+        hammering a failing backend on the next window. A verification rollback
+        passes the current window ``ts`` so the minimum dwell starts again.
         """
         if self._snapshot is None:
             return
-        self.current, self._last_switch_ts, _, _ = self._snapshot
+        self.current, previous_ts, _, _ = self._snapshot
+        self._last_switch_ts = previous_ts if ts is None else ts
         self._pending = None
         self._pending_count = 0
         self._snapshot = None
+
+    def reload_config(self, config: RouterConfig) -> None:
+        """Swap thresholds at runtime without losing the current class or dwell.
+
+        Pending confirm windows are discarded: they were counted against the old
+        thresholds and must not carry over into the new ones.
+        """
+        self.config = config
+        self._pending = None
+        self._pending_count = 0
 
     def force_current(self, load_class: LoadClass) -> None:
         """Replay only: pin router state to the recorded pre-decision class."""
