@@ -21,6 +21,7 @@ from .profile import (
     load_profile,
     observer_from_profile,
     router_from_profile,
+    verification_from_profile,
 )
 from .skills import SkillError, find_skill, load_skills, run_skill
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
@@ -108,6 +109,7 @@ def _cmd_run(args) -> int:
         interval_ms=interval_ms(profile),
         echo=not args.quiet,
         degradation=degradation_from_profile(profile),
+        verification=verification_from_profile(profile),
     )
     started_ts = time.time_ns() // 1_000_000
     started_mono = time.monotonic()
@@ -131,6 +133,7 @@ def _cmd_run(args) -> int:
             "decisions": stats.decisions,
             "applied": stats.applied,
             "failed": stats.failed,
+            "rollbacks": stats.rollbacks,
             "degraded": stats.degraded,
         }
         summary_path = Path(args.summary_json)
@@ -146,7 +149,8 @@ def _cmd_run(args) -> int:
 
     print(
         f"[ace] windows={stats.windows} decisions={stats.decisions} "
-        f"applied={stats.applied} failed={stats.failed} degraded={stats.degraded}"
+        f"applied={stats.applied} failed={stats.failed} "
+        f"rollbacks={stats.rollbacks} degraded={stats.degraded}"
     )
     return 0
 

@@ -12,6 +12,12 @@ from .decisions import DecisionLog
 from .models import ApplyResult, ErrorCode, Observation
 from .observer import Observer
 from .router import Router
+from .verification import (
+    PendingVerification,
+    VerificationConfig,
+    VerificationResult,
+    Verifier,
+)
 
 
 @dataclass
@@ -20,6 +26,7 @@ class LoopStats:
     decisions: int = 0
     applied: int = 0
     failed: int = 0
+    rollbacks: int = 0
     degraded: bool = False
 
 
@@ -33,6 +40,7 @@ class AgentLoop:
         interval_ms: int = 1000,
         echo: bool = True,
         degradation: DegradationController | None = None,
+        verification: VerificationConfig | None = None,
     ):
         self.backend = backend
         self.observer = observer
@@ -41,6 +49,8 @@ class AgentLoop:
         self.interval_ms = interval_ms
         self.echo = echo
         self.degradation = degradation or NoopDegradation()
+        self.verifier = Verifier(verification)
+        self._pending_verification: PendingVerification | None = None
 
     def run(self, steps: int | None = None, interval_s: float | None = None) -> LoopStats:
         interval = interval_s if interval_s is not None else self.interval_ms / 1000
@@ -63,6 +73,7 @@ class AgentLoop:
 
             if status.fallback and not degraded:
                 degraded = True
+                self._pending_verification = None
                 self._enter_degraded(
                     observation,
                     "fallback",
@@ -78,6 +89,23 @@ class AgentLoop:
                 self._sleep(interval)
                 continue
             if degraded:
+                self._sleep(interval)
+                continue
+
+            if self._pending_verification is not None:
+                pending = self._pending_verification
+                verification = self.verifier.observe(pending, observation)
+                if verification is None:
+                    self._sleep(interval)
+                    continue
+                self._pending_verification = None
+                if verification.ok:
+                    self._say(f"post-switch verification passed for {pending.policy}")
+                else:
+                    if self._handle_verification_failure(
+                        pending, observation, verification, stats
+                    ):
+                        degraded = True
                 self._sleep(interval)
                 continue
 
@@ -117,6 +145,13 @@ class AgentLoop:
 
             if result.ok:
                 stats.applied += 1
+                self._pending_verification = self.verifier.start(
+                    decision.from_class,
+                    decision.load_class,
+                    status.ops,
+                    decision.policy,
+                    observation,
+                )
                 self._say(
                     f"switch {decision.from_class.value} -> {decision.load_class.value}: "
                     f"{status.ops or 'eevdf'} -> {decision.policy} "
@@ -143,6 +178,67 @@ class AgentLoop:
 
         return stats
 
+    def _handle_verification_failure(
+        self,
+        pending: PendingVerification,
+        observation: Observation,
+        verification: VerificationResult,
+        stats: LoopStats,
+    ) -> bool:
+        """Restore the pre-switch policy and log the rollback decision."""
+        stats.rollbacks += 1
+        result = self._restore_policy(pending.from_policy)
+        self.router.rollback(observation.ts)
+        self.log.append(
+            {
+                "ts": observation.ts,
+                "trigger": "rollback",
+                "load_class_from": pending.to_class.value,
+                "load_class_to": pending.from_class.value,
+                "policy_from": pending.policy,
+                "policy_to": pending.from_policy,
+                "reason": verification.reason,
+                "confidence": None,
+                "confirm_windows": None,
+                "dwell_ms": None,
+                "apply": {
+                    "ok": result.ok,
+                    "switch_ms": result.switch_ms,
+                    "error": result.error,
+                },
+                "fallback": False,
+                "degraded": False,
+                "verification": verification.to_dict(),
+                "features": observation.to_dict(),
+            }
+        )
+
+        target = pending.from_policy or "eevdf"
+        if result.ok:
+            self._say(f"post-switch verification failed -> rollback to {target}")
+            return False
+
+        stats.failed += 1
+        self._say(f"rollback to {target} failed: {result.error}")
+        self._enter_degraded(
+            observation,
+            "degraded",
+            pending.policy,
+            "verification rollback failed",
+            stats,
+            "verification rollback failed",
+        )
+        return True
+
+    def _restore_policy(self, policy: str | None) -> ApplyResult:
+        try:
+            if policy:
+                return self.backend.apply(policy, {})
+            self.backend.unload()
+            return ApplyResult(ok=True, ops=None, switch_ms=0, state="disabled")
+        except BackendError as exc:
+            return ApplyResult.failure(ErrorCode.UNKNOWN, str(exc))
+
     def _enter_degraded(
         self,
         observation: Observation,
@@ -153,6 +249,7 @@ class AgentLoop:
         message: str,
         reset_router: bool = False,
     ) -> None:
+        self._pending_verification = None
         stats.degraded = True
         if reset_router:
             self.router.reset()

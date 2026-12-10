@@ -16,6 +16,7 @@ from .cgroup import (
 )
 from .observer import JsonlObserver, Observer, SimulatedObserver
 from .router import Router, RouterConfig
+from .verification import VerificationConfig
 
 
 def load_profile(path: str | Path) -> dict:
@@ -62,6 +63,10 @@ def degradation_from_profile(profile: dict) -> DegradationController:
     if not config.enabled:
         return NoopDegradation()
     return CgroupDegradation(config)
+
+
+def verification_from_profile(profile: dict) -> VerificationConfig:
+    return VerificationConfig.from_dict(profile.get("verification"))
 
 
 def decisions_path(profile: dict, override: str | None = None) -> Path:
