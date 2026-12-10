@@ -414,7 +414,7 @@ class ScxBackend:
             if previous and self._kernel_state() == "disabled" and remaining > 0.1:
                 rollback_cleanup = min(self.stop_timeout, max(0.05, remaining * 0.2))
                 rollback_startup = min(self.startup_timeout, remaining - rollback_cleanup)
-                if rollback_startup > 0.05:
+                if rollback_startup > 0.01:
                     self._state = "enabling"
                     restored, restore_error, _ = self._start_locked(
                         previous,
@@ -451,6 +451,8 @@ class ScxBackend:
         self._stop_monitor.set()
         if self._monitor is not None and self._monitor is not threading.current_thread():
             self._monitor.join(timeout=max(1.0, self.watchdog_interval * 2))
+        if self._external_active:
+            return
         try:
             result = self.unload()
             if not result.get("ok"):
