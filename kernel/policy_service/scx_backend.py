@@ -316,7 +316,9 @@ class ScxBackend:
                 else:
                     self._state = "enabled"
                 return False, reason, int((time.monotonic() - started) * 1000)
-            time.sleep(self.poll_interval)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(self.poll_interval, remaining))
 
         reason = f"{policy} did not register within {start_budget:.1f}s"
         cleanup_deadline = time.monotonic() + cleanup_budget
