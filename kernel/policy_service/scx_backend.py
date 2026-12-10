@@ -429,7 +429,8 @@ class ScxBackend:
                         LOG.critical("policy switch and rollback both failed: %s", rollback_message)
                 else:
                     rollback_message = f"; rollback to {previous} skipped because the 3 s apply budget expired"
-            return _error("E_LOAD_FAIL", f"{reason}{rollback_message}")
+            code = "E_BUSY" if time.monotonic() >= deadline else "E_LOAD_FAIL"
+            return _error(code, f"{reason}{rollback_message}")
 
     def unload(self) -> dict:
         with self._lock:
