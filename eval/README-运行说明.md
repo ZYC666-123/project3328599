@@ -120,7 +120,7 @@ for idx in range(N):
     parts.append('int main(void) { volatile double t=0;')
     for k in range(120):
         parts.append('  t += g%d_%d(t);' % (idx, k))
-    parts.append('  printf("%f\\\\n", t); return 0; }')
+    parts.append('  printf("%f\\n", t); return 0; }')
     open('unit_%03d.c' % idx, 'w').write('\\n'.join(parts) + '\\n')
 objs = ' '.join('unit_%03d.o' % i for i in range(N))
 makefile = ('CC ?= gcc\\nCFLAGS ?= -O0\\nOBJS = ' + objs +
