@@ -163,15 +163,17 @@ class HttpBackend:
             response = conn.getresponse()
             raw = response.read()
             status = response.status
-        except OSError as exc:
-            raise BackendError(ErrorCode.UNKNOWN, f"policy_service unreachable: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise BackendError(
+                ErrorCode.UNKNOWN, f"policy_service request failed: {exc}"
+            ) from exc
         finally:
             conn.close()
         if status != 200:
             raise BackendError(ErrorCode.UNKNOWN, f"HTTP {status}: {raw[:200]!r}")
         try:
             return json.loads(raw or b"{}")
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise BackendError(ErrorCode.UNKNOWN, "invalid JSON from policy_service") from exc
 
     @staticmethod
@@ -188,28 +190,52 @@ class HttpBackend:
             items = data.get("policies", [])
         else:
             items = []
-        return [
-            PolicyInfo(
-                name=str(item["name"]),
-                version=str(item.get("version", "1.0")),
-                switch_cost_ms=int(item.get("switch_cost_ms", 0)),
-                params_schema=dict(item.get("params_schema") or {}),
-            )
-            for item in items
-        ]
+        try:
+            return [
+                PolicyInfo(
+                    name=str(item["name"]),
+                    version=str(item.get("version", "1.0")),
+                    switch_cost_ms=int(item.get("switch_cost_ms", 0)),
+                    params_schema=dict(item.get("params_schema") or {}),
+                )
+                for item in items
+            ]
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise BackendError(
+                ErrorCode.UNKNOWN, f"malformed /policies response: {exc}"
+            ) from exc
 
     def apply(self, policy: str, params: dict) -> ApplyResult:
         data = self._as_dict(
             self._request("POST", "/apply", {"policy": policy, "params": params})
         )
-        if data.get("ok"):
+        ok = data.get("ok")
+        if not isinstance(ok, bool):
+            raise BackendError(
+                ErrorCode.UNKNOWN, "malformed /apply response: ok must be a boolean"
+            )
+        if ok:
+            switch_ms = data.get("switch_ms")
+            if switch_ms is not None and (
+                isinstance(switch_ms, bool) or not isinstance(switch_ms, int)
+            ):
+                raise BackendError(
+                    ErrorCode.UNKNOWN,
+                    f"malformed /apply response: switch_ms={switch_ms!r}",
+                )
             return ApplyResult(
                 ok=True,
                 ops=data.get("ops", policy),
-                switch_ms=data.get("switch_ms"),
+                switch_ms=switch_ms,
                 state=data.get("state", "enabled"),
             )
-        error = data.get("error") or {}
+        error = data.get("error")
+        if error is None:
+            error = {}
+        elif not isinstance(error, dict):
+            raise BackendError(
+                ErrorCode.UNKNOWN, "malformed /apply response: error must be an object"
+            )
         return ApplyResult(
             ok=False,
             error={
@@ -219,15 +245,22 @@ class HttpBackend:
         )
 
     def status(self) -> Status:
-        return Status.from_dict(self._as_dict(self._request("GET", "/status")))
+        data = self._as_dict(self._request("GET", "/status"))
+        try:
+            return Status.from_dict(data)
+        except (TypeError, ValueError) as exc:
+            raise BackendError(
+                ErrorCode.UNKNOWN, f"malformed /status response: {exc}"
+            ) from exc
 
     def unload(self) -> None:
         data = self._as_dict(self._request("POST", "/unload", {}))
-        if not data.get("ok"):
-            error = data.get("error") or {}
+        if data.get("ok") is not True:
+            error = data.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
             raise BackendError(
                 ErrorCode.UNKNOWN,
-                str(error.get("message", "unload failed")),
+                str(message or "unload failed"),
             )
 
 

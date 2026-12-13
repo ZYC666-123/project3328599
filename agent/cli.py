@@ -170,6 +170,9 @@ def _cmd_apply(args) -> int:
     except json.JSONDecodeError as exc:
         print(f"invalid --params JSON: {exc}", file=sys.stderr)
         return 2
+    if not isinstance(params, dict):
+        print("--params must be a JSON object", file=sys.stderr)
+        return 2
     result = backend.apply(args.policy, params)
     _print_json(asdict(result))
     return 0 if result.ok else 1
@@ -281,9 +284,12 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return handlers[args.command](args)
-    except (BackendError, ToolError, SkillError, ValueError, FileNotFoundError) as exc:
+    except (BackendError, ToolError, SkillError, ValueError, OSError) as exc:
         print(f"agentctl: {exc}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("agentctl: interrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

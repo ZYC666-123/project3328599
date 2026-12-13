@@ -31,3 +31,6 @@ swap(B).zip
 # 不上传的个人阅读文档
 docs/manual-testing.md
 docs/README-运行说明.md
+
+#个人配置
+.clinerules

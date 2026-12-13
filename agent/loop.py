@@ -11,7 +11,7 @@ from .cgroup import DegradationController, NoopDegradation
 from .decisions import DecisionLog
 from .models import ApplyResult, ErrorCode, Observation
 from .observer import Observer
-from .router import Router
+from .router import LoadClass, Router
 
 
 @dataclass
@@ -49,7 +49,12 @@ class AgentLoop:
 
         while steps is None or stats.windows < steps:
             stats.windows += 1
-            observation = self.observer.next_observation()
+            try:
+                observation = self.observer.next_observation()
+            except OSError as exc:
+                self._say(f"observation unavailable: {exc}")
+                self._sleep(interval)
+                continue
             if observation is None:
                 self._sleep(interval)
                 continue
@@ -154,6 +159,7 @@ class AgentLoop:
         reset_router: bool = False,
     ) -> None:
         stats.degraded = True
+        previous_class = self.router.current
         if reset_router:
             self.router.reset()
 
@@ -167,7 +173,14 @@ class AgentLoop:
             }
 
         self.log.append(
-            self._event_record(observation, trigger, ops, reason, degradation=outcome)
+            self._event_record(
+                observation,
+                trigger,
+                ops,
+                reason,
+                from_class=previous_class,
+                degradation=outcome,
+            )
         )
         detail = (
             "applied"
@@ -182,12 +195,15 @@ class AgentLoop:
         trigger: str,
         ops: str | None,
         reason: str,
+        from_class: LoadClass | None = None,
         degradation: dict | None = None,
     ) -> dict:
         return {
             "ts": observation.ts,
             "trigger": trigger,
-            "load_class_from": self.router.current.value,
+            "load_class_from": (
+                from_class if from_class is not None else self.router.current
+            ).value,
             "load_class_to": None,
             "policy_from": ops,
             "policy_to": None,
