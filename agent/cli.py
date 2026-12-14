@@ -126,10 +126,24 @@ def _load_reload_settings(profile_path: str):
     return router_config_from_profile(fresh), verification_from_profile(fresh)
 
 
+def _validate_router_policies(router, backend) -> None:
+    """Catch a profile/backend policy mismatch before the loop starts."""
+    try:
+        policies = backend.list_policies()
+    except BackendError as exc:
+        print(f"agentctl: cannot verify router policies: {exc}", file=sys.stderr)
+        return
+    available = {policy.name for policy in policies}
+    if available:
+        router.validate_policies(available)
+
+
 def _cmd_run(args) -> int:
     profile = load_profile(args.profile)
     backend = backend_from_spec(args.backend) if args.backend else backend_from_profile(profile)
     log_path = decisions_path(profile, args.log)
+    router = router_from_profile(profile)
+    _validate_router_policies(router, backend)
 
     def reload_settings():
         return _load_reload_settings(args.profile)
@@ -137,7 +151,7 @@ def _cmd_run(args) -> int:
     loop = AgentLoop(
         backend=backend,
         observer=observer_from_profile(profile),
-        router=router_from_profile(profile),
+        router=router,
         log=DecisionLog(log_path),
         interval_ms=interval_ms(profile),
         echo=not args.quiet,
@@ -172,6 +186,8 @@ def _cmd_run(args) -> int:
             "applied": stats.applied,
             "failed": stats.failed,
             "rollbacks": stats.rollbacks,
+            "noops": stats.noops,
+            "learning_updates": stats.learning_updates,
             "degraded": stats.degraded,
         }
         summary_path = Path(args.summary_json)
@@ -188,7 +204,8 @@ def _cmd_run(args) -> int:
     print(
         f"[ace] windows={stats.windows} decisions={stats.decisions} "
         f"applied={stats.applied} failed={stats.failed} "
-        f"rollbacks={stats.rollbacks} degraded={stats.degraded}"
+        f"rollbacks={stats.rollbacks} noops={stats.noops} "
+        f"learning_updates={stats.learning_updates} degraded={stats.degraded}"
     )
     return 0
 

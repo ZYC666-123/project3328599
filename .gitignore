@@ -12,6 +12,9 @@ results/*.qcow2
 results/*.jsonl
 results/*.log
 
+# 学习路由的运行时状态，按机器/轮次生成，不提交
+results/router-learning*.json
+
 # eval 骨架占位数据，不提交
 results/skeleton-*/
 

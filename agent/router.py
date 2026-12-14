@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Iterable
 
+from .learning import ContextualBandit, LearningConfig
 from .models import Observation
 
 
@@ -37,6 +39,7 @@ class RouterConfig:
     idle_enter_util: float = 0.10
     idle_exit_util: float = 0.20
     policy_map: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_POLICY_MAP))
+    learning: LearningConfig = field(default_factory=LearningConfig)
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "RouterConfig":
@@ -59,6 +62,7 @@ class RouterConfig:
             ),
             idle_enter_util=float(hysteresis.get("idle_enter_util", cls.idle_enter_util)),
             idle_exit_util=float(hysteresis.get("idle_exit_util", cls.idle_exit_util)),
+            learning=LearningConfig.from_dict(data.get("learning")),
         )
         policy_map = data.get("policy_map") or {}
         if policy_map:
@@ -77,6 +81,8 @@ class Decision:
     confidence: float
     confirm_windows: int
     dwell_ms: int
+    learning_context: str | None = None
+    policy_source: str = "rule"
 
 
 class Router:
@@ -85,6 +91,8 @@ class Router:
     def __init__(self, config: RouterConfig | None = None, current: LoadClass = LoadClass.MIXED):
         self.config = config or RouterConfig()
         self.current = current
+        self.learning = ContextualBandit(self.config.learning)
+        self._available_policies: set[str] | None = None
         self._pending: LoadClass | None = None
         self._pending_count = 0
         self._last_switch_ts: int | None = None
@@ -145,10 +153,18 @@ class Router:
         ):
             return None
 
+        static_policy = self.config.policy_map[candidate.value]
+        learning_context = self.learning.context_key(candidate.value, observation)
+        policy = self.learning.select(
+            learning_context,
+            candidate.value,
+            static_policy,
+            self._available_policies,
+        )
         decision = Decision(
             from_class=self.current,
             load_class=candidate,
-            policy=self.config.policy_map[candidate.value],
+            policy=policy,
             reason=(
                 f"util={observation.util:.2f} nr_running={observation.nr_running:.1f} "
                 f"runq_p99_us={observation.runq_p99_us:.0f}"
@@ -156,6 +172,8 @@ class Router:
             confidence=self._confidence(candidate, observation),
             confirm_windows=self._pending_count,
             dwell_ms=dwell_ms,
+            learning_context=learning_context,
+            policy_source="learning" if self.learning.enabled else "rule",
         )
         self._snapshot = (self.current, self._last_switch_ts, self._pending, self._pending_count)
         self.current = candidate
@@ -186,8 +204,34 @@ class Router:
         thresholds and must not carry over into the new ones.
         """
         self.config = config
+        self.learning.reconfigure(config.learning)
         self._pending = None
         self._pending_count = 0
+
+    def validate_policies(self, available: Iterable[str]) -> None:
+        """Fail fast when a profile maps to a policy the backend cannot serve."""
+        allowed = {str(name) for name in available}
+        if not allowed:
+            return
+        missing = sorted(set(self.config.policy_map.values()) - allowed)
+        if missing:
+            raise ValueError(
+                "router.policy_map references policies not provided by backend: "
+                + ", ".join(missing)
+            )
+        self._available_policies = allowed
+
+    def record_reward(
+        self,
+        load_class: LoadClass,
+        policy: str,
+        reward: float,
+        context: str | None = None,
+    ) -> bool:
+        """Feed an apply/verification outcome back to the contextual bandit."""
+        if context is None:
+            context = self.learning.context_key(load_class.value, None)
+        return self.learning.update(context, policy, reward)
 
     def force_current(self, load_class: LoadClass) -> None:
         """Replay only: pin router state to the recorded pre-decision class."""

@@ -35,6 +35,15 @@ router:
     throughput: scx_rusty
     mixed: scx_bpfland
     idle: scx_simple
+  learning:
+    enabled: false
+    exploration: 0.5
+    state_path: results/router-learning-l1.json
+    candidates:
+      latency: [scx_lavd, scx_rusty]
+      throughput: [scx_rusty, scx_lavd]
+      mixed: [scx_bpfland, scx_rusty]
+      idle: [scx_simple]
 
 # 切换后劣化保护；默认关闭，避免无真实负载时误回滚。
 verification:

@@ -34,6 +34,16 @@ router:
     throughput: scx_rusty
     mixed: scx_rusty
     idle: scx_simple
+  # D7 只公布 simple/rusty；学习候选也必须落在这两个策略内。
+  learning:
+    enabled: false
+    exploration: 0.5
+    state_path: results/router-learning-d7.json
+    candidates:
+      latency: [scx_rusty, scx_simple]
+      throughput: [scx_rusty, scx_simple]
+      mixed: [scx_rusty, scx_simple]
+      idle: [scx_simple, scx_rusty]
 
 # 切换后劣化保护；默认关闭，在 D7 真机上确认阈值后再启用。
 verification:
