@@ -1,9 +1,12 @@
 # 实验方法论（Methodology）
 
-版本：v0.2 · 2026-12-10。任何性能数字离开本文件描述的约束都不进报告。
+版本：v0.3 · 2026-12-14。任何性能数字离开本文件描述的约束都不进报告。
 
 ## 0. 本次修订
 
+- 运行摘要增加 `data_quality`（schema `0.2`）：C 必须用摘要里的观测覆盖率、
+  时间戳连续性和源诊断证明本轮数据完整，不能只看决策数；`warn` 要在报告中列原因，
+  `invalid` 不得入报告。字段定义见 `docs/interface.md` §6.2。
 - 真实测试执行与数据采集统一由 C 负责：C 的 openEuler 裸机作为 L2-bare 数据机，负责环境、采集、结果与报告。
 - B 不再跑完整性能矩阵，只保留 L1/Docker、契约/单测和验收审计；A 负责内核/scx 构建、D7/A3 修复，以及 C 没有 6.6 虚拟机时的兼容兜底。
 - 主数据从 L3 Ubuntu 迁到 **L2-bare openEuler 裸机**；L3 Ubuntu 降为跨发行版对照（附录，不作为主结论）。
@@ -120,12 +123,20 @@ nproc
   目标 cgroup、以足够权限运行，并在报告中记录实际的 `degradation.writes`。默认配置下只能
   报告“已停止 scx 切换并标记降级”，不能写成已执行 cgroup 管控。
   此为官方默认环境的兼容保命绳。
+- 除降级路径外，`act.cgroup` 工具可显式对 `resource_control.allowed_paths` 中的已有
+  cgroup 写 `cpu.weight` / `cpu.max`；默认关闭，不创建 cgroup、不迁移进程。它用于演示
+  和受控运维，不是自动闭环的默认动作。
+- 学习路由默认仍用二值奖励（通过 +1 / 失败 -1），保证基线可复现；需要成本敏感奖励时
+  显式设置 `learning.reward_mode=graded`，用验效 `score`（按 `max_regression_pct` 归一化）
+  训练 bandit，并在报告中注明该轮使用了非默认奖励模式。
 
 ## 8. 结果目录与验收
 
 ```
 results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 ├── env-fingerprint.json    # 内核、scx、BTF、glibc、CPU 拓扑、cpuset、VM/内存状态
+├── agent-summary.json      # Agent 运行摘要 schema 0.2，含 data_quality 可信度判定
+├── decisions.jsonl         # 路由/回滚/降级决策日志，validate decisions 校验
 ├── raw/                    # 原始 JSON，保留全部 5 次
 ├── summary.json            # 中位数、IQR、切换次数
 └── *.png                   # 图表
@@ -138,5 +149,8 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 - **B**：维护 L1、契约/单测与 validate 工具；审计 C 的指纹、JSONL、decisions/summary 与证据目录，
   必要时做 1 轮独立复跑。B 不重复跑完整矩阵。
 
-验收线：`degraded=false`、`failed=0`、`validate decisions` exit 0、每个结果目录含
-`env-fingerprint.json` / `raw/` / `summary.json`；缺项写 BLOCKED，不省略。
+验收线：`data_quality.reportable=true`、`degraded=false`、`failed=0`、
+`validate decisions` exit 0、每个结果目录含
+`env-fingerprint.json` / `agent-summary.json` / `decisions.jsonl` / `raw/` / `summary.json`；
+`data_quality.verdict=warn` 时必须在报告中列出 `reasons`，`invalid` 或旧 schema `0.1`
+摘要不得当作完整样本；缺项写 BLOCKED，不省略。

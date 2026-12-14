@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from agent.backend import MockBackend
+from agent.cgroup import CgroupActionConfig, CgroupActuator
 from agent.models import Observation
 from agent.tools import ToolContext, ToolError, default_registry, validate_json
 
@@ -62,10 +65,10 @@ class TestRegistry(unittest.TestCase):
 
     def test_builtin_groups(self) -> None:
         names = [spec.name for spec in self.registry.list()]
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 9)
         self.assertEqual(
             [spec.name for spec in self.registry.list("act")],
-            ["act.apply", "act.unload"],
+            ["act.apply", "act.cgroup", "act.unload"],
         )
         self.assertNotIn("handler", self.registry.get("act.apply").to_dict())
 
@@ -102,6 +105,64 @@ class TestRegistry(unittest.TestCase):
         self.assertFalse(
             self.registry.invoke("policy.has", {"policy": "nope"}, self.context)["available"]
         )
+
+
+class TestCgroupTool(unittest.TestCase):
+    def setUp(self) -> None:
+        self.registry = default_registry()
+
+    def test_disabled_by_default(self) -> None:
+        context = ToolContext(backend=MockBackend(), observer=StubObserver([]))
+        result = self.registry.invoke(
+            "act.cgroup",
+            {"path": "ace.slice", "cpu_weight": 100},
+            context,
+        )
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["applied"])
+        self.assertEqual(result["reason"], "disabled")
+
+    def test_validates_arguments(self) -> None:
+        context = ToolContext(backend=MockBackend(), observer=StubObserver([]))
+        with self.assertRaises(ToolError) as raised:
+            self.registry.invoke("act.cgroup", {}, context)
+        self.assertEqual(raised.exception.code, "E_PARAM")
+        with self.assertRaises(ToolError):
+            self.registry.invoke(
+                "act.cgroup",
+                {"path": "ace.slice", "cpu_weight": "200"},
+                context,
+            )
+
+    def test_writes_through_enabled_actuator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            (root / "ace.slice" / "cpu.weight").touch()
+            context = ToolContext(
+                backend=MockBackend(),
+                observer=StubObserver([]),
+                cgroup_actuator=CgroupActuator(
+                    CgroupActionConfig(
+                        enabled=True,
+                        root=root,
+                        allowed_paths=frozenset({"ace.slice"}),
+                    )
+                ),
+            )
+
+            result = self.registry.invoke(
+                "act.cgroup",
+                {"path": "ace.slice", "cpu_weight": 150},
+                context,
+            )
+
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(result["applied"])
+            self.assertEqual(
+                (root / "ace.slice" / "cpu.weight").read_text(encoding="ascii"),
+                "150",
+            )
 
 
 class TestEvalTools(unittest.TestCase):

@@ -16,13 +16,20 @@
 ```
 results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 ├── env-fingerprint.json    # docker/env-check.sh 产出
+├── agent-summary.json      # Agent 运行摘要 schema 0.2，data_quality 必须存在
+├── decisions.jsonl         # 决策日志，validate decisions 必须 exit 0
 ├── raw/rep-{1..5}.json     # 原始数据，全部保留
-├── summary.json            # median、IQR、切换次数、退化率
+├── summary.json            # median、IQR、切换次数、退化率、data_quality/reportable
 └── *.png
 ```
 
 只提交 JSON 与图片；二进制、qcow2、原始日志留在本地。骨架模式写入
 `results/skeleton-<profile>-b<baseline>-<timestamp>/`，全部标记 `measured=false`，由 `.gitignore` 排除。
+
+自适应轮次里，`eval/summarize.py` 会把 `agent-summary.json` 的
+`data_quality.verdict` / `reasons` / `reportable` 复制到 `summary.json` 的
+`agent_data_quality` / `agent_data_quality_reasons` / `agent_reportable`。旧 schema `0.1`
+摘要没有这些字段，汇总里为 `null` 并写入 `agent_summary_note`，不得当作完整数据。
 
 ## 三条基线
 

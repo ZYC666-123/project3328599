@@ -64,6 +64,27 @@ class TestVerification(unittest.TestCase):
         assert result is not None
         self.assertTrue(result.ok)
         self.assertEqual(result.checks[0]["metric"], "runq_p99_us")
+        self.assertGreater(result.score, 0.0)
+        self.assertIn("score", result.to_dict())
+
+    def test_score_is_normalized_by_regression_threshold(self) -> None:
+        v = verifier(max_regression_pct=10.0)
+        pending = v.start(
+            LoadClass.MIXED,
+            LoadClass.LATENCY,
+            "scx_simple",
+            "scx_lavd",
+            obs(0, p99=3000),
+        )
+        assert pending is not None
+        v.observe(pending, obs(1000, p99=3000))
+        for index in range(3):
+            result = v.observe(pending, obs(2000 + index, p99=2850))
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertTrue(result.ok)
+        self.assertEqual(result.score, 0.5)
+        self.assertEqual(result.checks[0]["improvement_pct"], 5.0)
 
     def test_latency_regression_fails(self) -> None:
         v = verifier()
@@ -82,6 +103,7 @@ class TestVerification(unittest.TestCase):
         assert result is not None
         self.assertFalse(result.ok)
         self.assertIn("runq_p99_us", result.reason)
+        self.assertEqual(result.score, -1.0)
 
     def test_throughput_uses_util(self) -> None:
         v = verifier()

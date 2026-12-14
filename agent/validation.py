@@ -177,6 +177,10 @@ def _validate_verification(verification: Any) -> list[str]:
         errors.append("verification.ok must be a boolean")
     if "reason" in verification and not isinstance(verification["reason"], str):
         errors.append("verification.reason must be a string")
+    if "score" in verification:
+        score = verification["score"]
+        if not _is_number(score) or not -1.0 <= float(score) <= 1.0:
+            errors.append("verification.score must be a number in [-1, 1]")
     checks = verification.get("checks")
     if not isinstance(checks, list) or not checks:
         errors.append("verification.checks must be a non-empty array")

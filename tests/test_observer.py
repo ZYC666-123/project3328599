@@ -72,6 +72,43 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
             self.assertIsNotNone(result)
             self.assertEqual(result.ts, 4000)
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["kind"], "jsonl")
+            self.assertEqual(diagnostics["invalid_records"], 0)
+            self.assertEqual(diagnostics["skipped_records"], 5)
+
+    def test_backlog_and_newer_bad_lines_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(b"".join(line(ts) for ts in range(1, 4)) + b"bad\n")
+            observer = JsonlObserver(path)
+
+            result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 3)
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["invalid_records"], 1)
+            self.assertEqual(diagnostics["skipped_records"], 2)
+
+    def test_rotation_and_truncation_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(line(2000))
+            observer = JsonlObserver(path)
+            observer.next_observation()
+
+            rotated = Path(tmp) / "observations.jsonl.1"
+            os.replace(path, rotated)
+            path.write_bytes(line(3000))
+            observer.next_observation()
+
+            path.write_bytes(line(7))
+            observer.next_observation()
+
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["rotations"], 1)
+            self.assertEqual(diagnostics["truncations"], 1)
 
     def test_rotation_resets_offset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from agent.backend import MockBackend
+from agent.cgroup import CgroupActionConfig, CgroupActuator
 from agent.models import Observation
 from agent.skills import SkillError, find_skill, load_skill, load_skills, run_skill
 from agent.tools import ToolContext, default_registry
@@ -28,10 +29,15 @@ class StubObserver:
         return self._items.pop(0) if self._items else None
 
 
-def context(observations: list[Observation], backend: MockBackend | None = None) -> ToolContext:
+def context(
+    observations: list[Observation],
+    backend: MockBackend | None = None,
+    cgroup_actuator: CgroupActuator | None = None,
+) -> ToolContext:
     return ToolContext(
         backend=backend or MockBackend(switch_ms=0),
         observer=StubObserver(observations),
+        cgroup_actuator=cgroup_actuator or CgroupActuator(),
     )
 
 
@@ -44,7 +50,12 @@ class TestLoad(unittest.TestCase):
         skills = load_skills(SKILL_DIR)
         self.assertEqual(
             sorted(skill.name for skill in skills),
-            ["handle_latency_spike", "handle_throughput_load"],
+            [
+                "apply_cgroup_max",
+                "apply_cgroup_weight",
+                "handle_latency_spike",
+                "handle_throughput_load",
+            ],
         )
 
     def test_find_and_missing(self) -> None:
@@ -135,6 +146,32 @@ class TestRun(unittest.TestCase):
             )
             self.assertTrue(run.ok)
             self.assertEqual(backend.status().ops, "scx_rusty")
+
+    def test_cgroup_skill_writes_allowlisted_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            (root / "ace.slice" / "cpu.weight").touch()
+            actuator = CgroupActuator(
+                CgroupActionConfig(
+                    enabled=True,
+                    root=root,
+                    allowed_paths=frozenset({"ace.slice"}),
+                )
+            )
+            skill = find_skill("apply_cgroup_weight", SKILL_DIR)
+            run = run_skill(
+                skill,
+                default_registry(),
+                context([], cgroup_actuator=actuator),
+                {"path": "ace.slice", "cpu_weight": 200},
+            )
+
+            self.assertTrue(run.ok)
+            self.assertEqual(
+                (root / "ace.slice" / "cpu.weight").read_text(encoding="ascii"),
+                "200",
+            )
 
     def test_bad_condition_records_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

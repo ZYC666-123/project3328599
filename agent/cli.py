@@ -21,11 +21,17 @@ from .profile import (
     interval_ms,
     load_profile,
     observer_from_profile,
+    resource_control_from_profile,
     router_config_from_profile,
     router_from_profile,
     verification_from_profile,
 )
 from .skills import SkillError, find_skill, load_skills, run_skill
+from .summary import (
+    SCHEMA_VERSION as SUMMARY_SCHEMA_VERSION,
+    build_data_quality,
+    observer_diagnostics,
+)
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
 from .validation import validate_decisions, validate_observations
 
@@ -36,7 +42,11 @@ def _parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="run the observe/route/apply loop")
     run.add_argument("--profile", required=True)
-    run.add_argument("--steps", type=int, help="stop after N observation windows")
+    run.add_argument(
+        "--steps",
+        type=int,
+        help="stop after N loop windows (empty reads included)",
+    )
     run.add_argument("--interval", type=float, help="seconds between windows (default from profile)")
     run.add_argument("--log", help="override decisions.jsonl path")
     run.add_argument("--summary-json", help="write a machine-readable run summary here")
@@ -60,6 +70,12 @@ def _parser() -> argparse.ArgumentParser:
     replay_cmd = sub.add_parser("replay", help="replay decisions.jsonl through the router")
     replay_cmd.add_argument("path")
     replay_cmd.add_argument("--profile", required=True)
+    replay_cmd.add_argument(
+        "--compare",
+        choices=("policy", "class"),
+        default="policy",
+        help="which replay result controls the exit code (default: policy)",
+    )
 
     tools_cmd = sub.add_parser("tools", help="inspect the standardised tool registry")
     tools_sub = tools_cmd.add_subparsers(dest="action", required=True)
@@ -148,9 +164,10 @@ def _cmd_run(args) -> int:
     def reload_settings():
         return _load_reload_settings(args.profile)
 
+    observer = observer_from_profile(profile)
     loop = AgentLoop(
         backend=backend,
-        observer=observer_from_profile(profile),
+        observer=observer,
         router=router,
         log=DecisionLog(log_path),
         interval_ms=interval_ms(profile),
@@ -172,8 +189,9 @@ def _cmd_run(args) -> int:
     if args.summary_json:
         backend_config = profile.get("backend") or {}
         observer_config = profile.get("observer") or {}
+        quality = build_data_quality(stats, observer_diagnostics(observer))
         summary = {
-            "schema_version": "0.1",
+            "schema_version": SUMMARY_SCHEMA_VERSION,
             "profile": str(args.profile),
             "backend": args.backend or str(backend_config.get("kind", "mock")),
             "observer": str(observer_config.get("kind", "simulated")),
@@ -189,6 +207,7 @@ def _cmd_run(args) -> int:
             "noops": stats.noops,
             "learning_updates": stats.learning_updates,
             "degraded": stats.degraded,
+            "data_quality": quality,
         }
         summary_path = Path(args.summary_json)
         try:
@@ -247,13 +266,9 @@ def _cmd_unload(args) -> int:
 def _cmd_replay(args) -> int:
     router = router_from_profile(load_profile(args.profile))
     result = replay(args.path, router)
-    _print_json(
-        {
-            "total": result.total,
-            "matched": result.matched,
-            "mismatches": result.mismatches,
-        }
-    )
+    _print_json(result.to_dict())
+    if args.compare == "class":
+        return 0 if result.classification_ok else 1
     return 0 if result.ok else 1
 
 
@@ -277,14 +292,17 @@ def _cmd_tools(args) -> int:
 
 
 def _parse_inputs(items: list[str]) -> dict:
-    values: dict[str, str] = {}
+    values: dict = {}
     for item in items:
         if "=" not in item:
             raise ValueError(f"--input expects KEY=VALUE, got: {item}")
         key, value = item.split("=", 1)
         if not key:
             raise ValueError("--input key must not be empty")
-        values[key] = value
+        try:
+            values[key] = json.loads(value)
+        except json.JSONDecodeError:
+            values[key] = value
     return values
 
 
@@ -304,7 +322,11 @@ def _cmd_skill(args) -> int:
 
     profile = load_profile(args.profile)
     backend = backend_from_spec(args.backend) if args.backend else backend_from_profile(profile)
-    context = ToolContext(backend=backend, observer=observer_from_profile(profile))
+    context = ToolContext(
+        backend=backend,
+        observer=observer_from_profile(profile),
+        cgroup_actuator=resource_control_from_profile(profile),
+    )
     run = run_skill(skill, default_registry(), context, _parse_inputs(args.input))
     _print_json(run.to_dict())
     return 0 if run.ok else 1

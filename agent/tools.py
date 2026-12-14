@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
 from .backend import BackendError, SchedulerBackend
+from .cgroup import CgroupActuator
 from .models import Observation
 from .observer import Observer
 
@@ -96,6 +97,7 @@ def validate_json(value: Any, schema: dict, path: str = "$") -> None:
 class ToolContext:
     backend: SchedulerBackend
     observer: Observer
+    cgroup_actuator: CgroupActuator = field(default_factory=CgroupActuator)
     history_limit: int = 600
     history: deque[Observation] = field(init=False)
 
@@ -206,6 +208,14 @@ def _act_unload(args: dict, context: ToolContext) -> dict:
     context.backend.unload()
     status = context.backend.status()
     return {"ok": True, "state": status.state}
+
+
+def _act_cgroup(args: dict, context: ToolContext) -> dict:
+    return context.cgroup_actuator.apply(
+        args["path"],
+        cpu_weight=args.get("cpu_weight"),
+        cpu_max=args.get("cpu_max"),
+    )
 
 
 def _mean(values: list[float]) -> float:
@@ -378,6 +388,40 @@ _BUILTIN_SPECS = (
         cost="100-800 ms",
         reversible=True,
         handler=_act_apply,
+    ),
+    ToolSpec(
+        name="act.cgroup",
+        group="act",
+        description="向 profile 允许的已有 cgroup 写入 cpu.weight/cpu.max；不创建或迁移 cgroup",
+        params_schema={
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "cpu_weight": {"type": "integer", "minimum": 1, "maximum": 10000},
+                "cpu_max": {"type": "string", "minLength": 1},
+            },
+            "additionalProperties": False,
+        },
+        returns_schema={
+            "type": "object",
+            "required": ["ok", "applied", "path"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "applied": {"type": "boolean"},
+                "path": {"type": "string"},
+                "writes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "reason": {"type": "string"},
+                "error": {"type": "string"},
+            },
+        },
+        side_effects="写入已有 cgroup 的 cpu.weight/cpu.max，影响该 cgroup 的 CPU 配额",
+        cost="~1 ms",
+        reversible=False,
+        handler=_act_cgroup,
     ),
     ToolSpec(
         name="act.unload",
