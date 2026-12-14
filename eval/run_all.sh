@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 评测唯一入口
-# 依据: eval/README.md 与 docs/methodology.md v0.2；profile 是环境标签，实际环境类型另记
+# 依据: eval/README.md 与 docs/methodology.md v0.3；profile 是环境标签，实际环境类型另记
 # 参数: --profile l1|l2|l3 --baseline a|b|c --adaptive --reps 5 --mode skeleton|real
 #
 # skeleton  只验证参数 / 流程 / 结果目录格式；所有数据 measured=false，不进入报告。
