@@ -77,19 +77,26 @@ class AgentLoop:
             self._say(f"profile reload failed, keeping current settings: {exc}")
             return
         list_policies = getattr(self.backend, "list_policies", None)
+        available: set[str] | None = None
         if list_policies is not None:
             try:
                 available = {policy.name for policy in list_policies()}
             except BackendError:
-                available = set()
-            missing = sorted(set(router_config.policy_map.values()) - available)
-            if available and missing:
+                available = None
+            missing = (
+                sorted(set(router_config.policy_map.values()) - available)
+                if available
+                else []
+            )
+            if missing:
                 self._say(
                     "profile reload rejected; policy_map references unavailable "
                     "policies: " + ", ".join(missing)
                 )
                 return
         self.router.reload_config(router_config)
+        if available:
+            self.router.validate_policies(available)
         self.verifier.config = verification
         self._say("profile reloaded; new thresholds apply to future decisions")
 

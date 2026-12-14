@@ -59,6 +59,10 @@ class TestRunSummary(unittest.TestCase):
             self.assertLessEqual(data["started_ts"], data["finished_ts"])
             self.assertGreaterEqual(data["duration_ms"], 0)
 
+            with redirect_stdout(io.StringIO()):
+                code = main(["validate", "decisions", str(log)])
+            self.assertEqual(code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
