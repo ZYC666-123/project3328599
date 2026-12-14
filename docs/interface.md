@@ -242,7 +242,8 @@ python3 -m agent.cli validate decisions results/decisions.jsonl
 
 退出码 `0` 表示通过，`1` 表示格式错误，`2` 表示文件/参数错误。加 `--json` 输出
 `{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
-原因，不修改输入文件。
+原因，不修改输入文件。v0.3 的 `apply.noop`、`policy_source`、`learning_context`
+以及降级结果的 `path` / `writes` 也纳入类型校验；旧版记录缺少这些可选字段仍可通过。
 
 ### 6.2 自适应运行摘要（C 用）
 
