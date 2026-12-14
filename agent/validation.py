@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,10 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _is_finite_number(value: Any) -> bool:
+    return _is_number(value) and (isinstance(value, int) or math.isfinite(value))
+
+
 def _append(errors: list[dict], line: int, message: str, limit: int) -> bool:
     if len(errors) >= limit:
         return False
@@ -82,6 +87,8 @@ def validate_observation_dict(data: Any) -> list[str]:
             value = data[name]
             if not _is_number(value):
                 errors.append(f"{name} must be a number")
+            elif not _is_finite_number(value):
+                errors.append(f"{name} must be finite")
             elif value < 0:
                 errors.append(f"{name} must be >= 0")
 
@@ -90,6 +97,8 @@ def validate_observation_dict(data: Any) -> list[str]:
             value = data[name]
             if not _is_number(value):
                 errors.append(f"{name} must be a number")
+            elif not _is_finite_number(value):
+                errors.append(f"{name} must be finite")
             elif not 0.0 <= value <= 1.0:
                 errors.append(f"{name} must be within [0, 1]")
 

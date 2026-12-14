@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -95,6 +96,16 @@ class Observation:
     psi_cpu_some: float = 0.0
     psi_io_some: float = 0.0
     cgroups: tuple[dict, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in _OBSERVATION_FIELDS[2:]:
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or (isinstance(value, float) and not math.isfinite(value))
+            ):
+                raise ValueError(f"{name} must be a finite number")
 
     @classmethod
     def from_dict(cls, data: dict) -> "Observation":

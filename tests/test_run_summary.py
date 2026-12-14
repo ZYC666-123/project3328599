@@ -17,6 +17,34 @@ PROFILE = ROOT / "config" / "profiles" / "l1.yaml"
 
 
 class TestRunSummary(unittest.TestCase):
+    def test_run_writes_summary_next_to_log_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "run-01" / "decisions.jsonl"
+            with redirect_stdout(io.StringIO()):
+                code = main(
+                    [
+                        "run",
+                        "--profile",
+                        str(PROFILE),
+                        "--backend",
+                        "mock",
+                        "--steps",
+                        "5",
+                        "--interval",
+                        "0",
+                        "--log",
+                        str(log),
+                        "--quiet",
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            summary = log.parent / "agent-summary.json"
+            self.assertTrue(summary.exists())
+            data = json.loads(summary.read_text(encoding="utf-8"))
+            self.assertEqual(data["decisions_log"], str(log))
+            self.assertEqual(data["windows"], 5)
+
     def test_run_writes_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "decisions.jsonl"

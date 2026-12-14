@@ -89,11 +89,17 @@ class JsonlObserver:
     # Only the newest line is returned, so a huge backlog can be skipped instead
     # of parsed window by window.
     MAX_READ_BYTES = 4 << 20
+    # A rewrite can keep or grow the file size, so size alone cannot reveal a
+    # truncation. Keep the last bytes before the offset as an anchor.
+    TRUNCATION_ANCHOR_BYTES = 64
 
     def __init__(self, path: str | Path):
         self._path = Path(path)
         self._offset = 0
         self._buffer = b""
+        self._anchor = b""
+        self._prefix = b""
+        self._prefix_offset = 0
         self._inode: tuple[int, int] | None = None
         self._missing_polls = 0
         self._read_errors = 0
@@ -125,16 +131,21 @@ class JsonlObserver:
             # window and retry from the start on the next call.
             self._read_errors += 1
             self._inode = None
-            self._offset = 0
-            self._buffer = b""
+            self._reset_read_state()
             return None
+
+    def _reset_read_state(self) -> None:
+        self._offset = 0
+        self._buffer = b""
+        self._anchor = b""
+        self._prefix = b""
+        self._prefix_offset = 0
 
     def _poll(self) -> Observation | None:
         if not self._path.exists():
             self._missing_polls += 1
             self._inode = None
-            self._offset = 0
-            self._buffer = b""
+            self._reset_read_state()
             return None
         with open(self._path, "rb") as handle:
             stat = os.fstat(handle.fileno())
@@ -144,13 +155,27 @@ class JsonlObserver:
                 if self._inode is not None:
                     self._rotations += 1
                 self._inode = inode
-                self._offset = 0
-                self._buffer = b""
+                self._reset_read_state()
             size = stat.st_size
             if size < self._offset:
                 self._truncations += 1
-                self._offset = 0
-                self._buffer = b""
+                self._reset_read_state()
+            anchors = []
+            if self._prefix:
+                anchors.append((self._prefix_offset, self._prefix))
+            if self._offset and self._anchor:
+                anchors.append(
+                    (max(0, self._offset - len(self._anchor)), self._anchor)
+                )
+            rewritten = False
+            for position, expected in anchors:
+                handle.seek(position)
+                if handle.read(len(expected)) != expected:
+                    rewritten = True
+                    break
+            if rewritten:
+                self._truncations += 1
+                self._reset_read_state()
             start = self._offset
             if size - start > self.MAX_READ_BYTES:
                 self._backlog_reads_limited += 1
@@ -159,6 +184,11 @@ class JsonlObserver:
             handle.seek(start)
             chunk = handle.read(size - start)
             self._offset = start + len(chunk)
+            if chunk:
+                if not self._prefix:
+                    self._prefix = chunk[: self.TRUNCATION_ANCHOR_BYTES]
+                    self._prefix_offset = start
+                self._anchor = chunk[-self.TRUNCATION_ANCHOR_BYTES :]
         if not chunk:
             return None
         self._buffer += chunk
@@ -174,7 +204,7 @@ class JsonlObserver:
                 continue
             try:
                 observation = Observation.from_dict(json.loads(line))
-            except (TypeError, ValueError, json.JSONDecodeError, KeyError):
+            except (TypeError, ValueError, OverflowError, json.JSONDecodeError, KeyError):
                 self._invalid_records += 1
                 continue
             self._skipped_records += sum(

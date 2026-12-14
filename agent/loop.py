@@ -74,10 +74,26 @@ class AgentLoop:
         self._pending_learning: tuple[LoadClass, str, str | None] | None = None
         self._reload_loader = reload_loader
         self._reload_requested = False
+        self._stop_requested = False
+        self._stop_reason: str | None = None
 
     def request_reload(self) -> None:
         """Ask the loop to re-read routing settings at the next window boundary."""
         self._reload_requested = True
+
+    def request_stop(self, reason: str = "requested") -> None:
+        """Ask the loop to stop at the next window boundary."""
+        if not self._stop_requested:
+            self._stop_reason = reason
+        self._stop_requested = True
+
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_requested
+
+    @property
+    def stop_reason(self) -> str | None:
+        return self._stop_reason
 
     def _maybe_reload(self) -> None:
         if not self._reload_requested:
@@ -119,7 +135,7 @@ class AgentLoop:
         stats = LoopStats(requested_windows=steps)
         degraded = False
 
-        while steps is None or stats.windows < steps:
+        while (steps is None or stats.windows < steps) and not self._stop_requested:
             self._maybe_reload()
             stats.windows += 1
             try:

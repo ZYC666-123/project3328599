@@ -129,6 +129,20 @@ class TestObservationValidation(unittest.TestCase):
         self.assertIn("psi_cpu_some must be within [0, 1]", errors)
         self.assertIn("wakeup_rate must be >= 0", errors)
 
+    def test_non_finite_numbers_are_rejected(self) -> None:
+        errors = validate_observation_dict(
+            observation(
+                util=float("nan"),
+                nr_running=float("inf"),
+                runq_p99_us=float("nan"),
+                psi_io_some=float("inf"),
+            )
+        )
+        self.assertIn("util must be finite", errors)
+        self.assertIn("nr_running must be finite", errors)
+        self.assertIn("runq_p99_us must be finite", errors)
+        self.assertIn("psi_io_some must be finite", errors)
+
     def test_cgroups(self) -> None:
         errors = validate_observation_dict(
             observation(

@@ -214,8 +214,12 @@ class ContextualBandit:
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             self.last_error = f"cannot load learning state: {exc}"
+            return
+
+        if not isinstance(data, dict):
+            self.last_error = "cannot load learning state: root must be a JSON object"
             return
 
         contexts = data.get("contexts")

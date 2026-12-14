@@ -94,6 +94,22 @@ class TestContextualBandit(unittest.TestCase):
                 "scx_lavd",
             )
 
+    def test_non_object_state_root_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "router-learning.json"
+            config = learning_config(state_path=str(path))
+            for payload in ("[]", "null", '"x"', "123"):
+                with self.subTest(payload=payload):
+                    path.write_text(payload, encoding="utf-8")
+                    bandit = ContextualBandit(config)
+                    self.assertEqual(bandit._contexts, {})
+                    self.assertIn("root must be a JSON object", bandit.last_error)
+
+            path.write_bytes(b"\xff")
+            bandit = ContextualBandit(config)
+            self.assertEqual(bandit._contexts, {})
+            self.assertIn("cannot load learning state", bandit.last_error)
+
 
 class TestRouterLearningIntegration(unittest.TestCase):
     def test_validate_policies_rejects_missing_targets(self) -> None:

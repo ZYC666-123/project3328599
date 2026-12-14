@@ -3,11 +3,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .loop import LoopStats
 
 SCHEMA_VERSION = "0.2"
 MIN_COVERAGE = 0.8
 WARN_COVERAGE = 0.95
+DEFAULT_SUMMARY_NAME = "agent-summary.json"
+
+
+def summary_path_for_log(log_path: str | Path) -> Path:
+    """Return the standard summary path beside a decisions log."""
+    return Path(log_path).with_name(DEFAULT_SUMMARY_NAME)
 
 
 def _ratio(numerator: int, denominator: int | None) -> float | None:

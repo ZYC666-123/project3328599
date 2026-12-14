@@ -1,9 +1,14 @@
 # 实验方法论（Methodology）
 
-版本：v0.3 · 2026-12-14。任何性能数字离开本文件描述的约束都不进报告。
+版本：v0.4 · 2026-12-14。任何性能数字离开本文件描述的约束都不进报告。
 
 ## 0. 本次修订
 
+- 增加每轮摘要与优雅停止约束：每轮固定 `decisions.jsonl` + 同目录
+  `agent-summary.json`；harness 用 `SIGTERM` 停止 Agent，进程在窗口边界退出并落摘要；
+  提前停止的轮次不得当作完整样本。见 §8。
+- 新增 D7-safe 的 `config/profiles/l2.yaml` 模板（只含 `scx_simple` / `scx_rusty`），
+  C 的数据机直接在其上覆盖 cpuset 和路径，不再从 l3 手工删策略。
 - 运行摘要增加 `data_quality`（schema `0.2`）：C 必须用摘要里的观测覆盖率、
   时间戳连续性和源诊断证明本轮数据完整，不能只看决策数；`warn` 要在报告中列原因，
   `invalid` 不得入报告。字段定义见 `docs/interface.md` §6.2。
@@ -56,6 +61,9 @@ nproc
 
 - `config/profiles/*.yaml` 里的 `cpuset: "0-15"` 是 B 机默认值；C 必须通过 harness 的
   `--cpuset` 覆盖，或维护数据机自己的 profile，不得默认沿用。
+- L2-bare 从 `config/profiles/l2.yaml` 起步：它的 `policy_map` 和 `learning.candidates`
+  只含 D7 已管理的 `scx_simple` / `scx_rusty`。A 扩展 D7 allowlist 之前，C 不得把它改成
+  `scx_lavd` / `scx_bpfland`，否则真实切换会被 D7 拒绝。
 - 禁止把负载甩到 E 核：异构性会淹没调度器收益。
 - 同一组实验内不得混用绑核集合；换绑核集合必须重跑整组基线。
 - 数据窗口内关闭虚拟机、Docker 构建、IDE、浏览器等后台负载；`SwapUsed` 必须为 0，
@@ -154,3 +162,13 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 `env-fingerprint.json` / `agent-summary.json` / `decisions.jsonl` / `raw/` / `summary.json`；
 `data_quality.verdict=warn` 时必须在报告中列出 `reasons`，`invalid` 或旧 schema `0.1`
 摘要不得当作完整样本；缺项写 BLOCKED，不省略。
+
+### 8.1 每轮摘要与提前停止
+
+- 每个正式轮次单独建目录，Agent 只传 `--log <round>/decisions.jsonl`，摘要自动写到
+  同目录 `agent-summary.json`；不要让多轮共用一个摘要路径。
+- harness 用 `SIGTERM` 停止 Agent。Agent 处理完当前窗口后退出并照常写摘要，退出码为 `0`；
+  `SIGINT`（如终端 Ctrl-C）退出码为 `130`，C 侧脚本必须显式区分，不能把 `130` 当崩溃。
+- 提前停止的一轮即使 `reportable=true` 也不是完整样本：`windows < requested_windows`
+  时只能在报告中单列或作废，不得与跑满 `--steps N` 的轮次合并均值。
+- 停止后仍要跑 `validate decisions`；已完成的窗口记录有效，无需截断日志。
