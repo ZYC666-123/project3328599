@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "kernel/policy_service/**"
+      - "kernel/scx/**"
       - ".github/workflows/kernel-d7.yml"
 
 jobs:
