@@ -33,6 +33,20 @@ class LoopStats:
     noops: int = 0
     learning_updates: int = 0
     degraded: bool = False
+    requested_windows: int | None = None
+    observed_windows: int = 0
+    empty_windows: int = 0
+    observation_errors: int = 0
+    status_errors: int = 0
+    switching_windows: int = 0
+    degraded_windows: int = 0
+    first_ts: int | None = None
+    last_ts: int | None = None
+    window_ms: int = 1000
+    ts_regressions: int = 0
+    duplicate_ts: int = 0
+    ts_gaps: int = 0
+    max_gap_ms: int = 0
 
 
 class AgentLoop:
@@ -102,7 +116,7 @@ class AgentLoop:
 
     def run(self, steps: int | None = None, interval_s: float | None = None) -> LoopStats:
         interval = interval_s if interval_s is not None else self.interval_ms / 1000
-        stats = LoopStats()
+        stats = LoopStats(requested_windows=steps)
         degraded = False
 
         while steps is None or stats.windows < steps:
@@ -111,16 +125,21 @@ class AgentLoop:
             try:
                 observation = self.observer.next_observation()
             except OSError as exc:
+                stats.observation_errors += 1
                 self._say(f"observation unavailable: {exc}")
                 self._sleep(interval)
                 continue
             if observation is None:
+                stats.empty_windows += 1
                 self._sleep(interval)
                 continue
+            stats.observed_windows += 1
+            self._account_observation(stats, observation)
 
             try:
                 status = self.backend.status()
             except BackendError as exc:
+                stats.status_errors += 1
                 self._say(f"status unavailable: {exc}")
                 self._sleep(interval)
                 continue
@@ -141,9 +160,11 @@ class AgentLoop:
 
             if status.switching:
                 # Samples during enabling/disabling are discarded (see interface.md §4).
+                stats.switching_windows += 1
                 self._sleep(interval)
                 continue
             if degraded:
+                stats.degraded_windows += 1
                 self._sleep(interval)
                 continue
 
@@ -334,6 +355,24 @@ class AgentLoop:
             return ApplyResult(ok=True, ops=None, switch_ms=0, state="disabled")
         except BackendError as exc:
             return ApplyResult.failure(ErrorCode.UNKNOWN, str(exc))
+
+    @staticmethod
+    def _account_observation(stats: LoopStats, observation: Observation) -> None:
+        ts = observation.ts
+        window_ms = max(1, observation.window_ms or stats.window_ms)
+        stats.window_ms = window_ms
+        if stats.first_ts is None:
+            stats.first_ts = ts
+        else:
+            delta = ts - stats.last_ts
+            if delta < 0:
+                stats.ts_regressions += 1
+            elif delta == 0:
+                stats.duplicate_ts += 1
+            elif delta > window_ms * 1.5:
+                stats.ts_gaps += 1
+                stats.max_gap_ms = max(stats.max_gap_ms, delta)
+        stats.last_ts = ts
 
     def _verification_reward(self, verification: VerificationResult) -> float:
         if self.router.config.learning.reward_mode != "graded":

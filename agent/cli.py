@@ -27,6 +27,11 @@ from .profile import (
     verification_from_profile,
 )
 from .skills import SkillError, find_skill, load_skills, run_skill
+from .summary import (
+    SCHEMA_VERSION as SUMMARY_SCHEMA_VERSION,
+    build_data_quality,
+    observer_diagnostics,
+)
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
 from .validation import validate_decisions, validate_observations
 
@@ -37,7 +42,11 @@ def _parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="run the observe/route/apply loop")
     run.add_argument("--profile", required=True)
-    run.add_argument("--steps", type=int, help="stop after N observation windows")
+    run.add_argument(
+        "--steps",
+        type=int,
+        help="stop after N loop windows (empty reads included)",
+    )
     run.add_argument("--interval", type=float, help="seconds between windows (default from profile)")
     run.add_argument("--log", help="override decisions.jsonl path")
     run.add_argument("--summary-json", help="write a machine-readable run summary here")
@@ -155,9 +164,10 @@ def _cmd_run(args) -> int:
     def reload_settings():
         return _load_reload_settings(args.profile)
 
+    observer = observer_from_profile(profile)
     loop = AgentLoop(
         backend=backend,
-        observer=observer_from_profile(profile),
+        observer=observer,
         router=router,
         log=DecisionLog(log_path),
         interval_ms=interval_ms(profile),
@@ -179,8 +189,9 @@ def _cmd_run(args) -> int:
     if args.summary_json:
         backend_config = profile.get("backend") or {}
         observer_config = profile.get("observer") or {}
+        quality = build_data_quality(stats, observer_diagnostics(observer))
         summary = {
-            "schema_version": "0.1",
+            "schema_version": SUMMARY_SCHEMA_VERSION,
             "profile": str(args.profile),
             "backend": args.backend or str(backend_config.get("kind", "mock")),
             "observer": str(observer_config.get("kind", "simulated")),
@@ -196,6 +207,7 @@ def _cmd_run(args) -> int:
             "noops": stats.noops,
             "learning_updates": stats.learning_updates,
             "degraded": stats.degraded,
+            "data_quality": quality,
         }
         summary_path = Path(args.summary_json)
         try:

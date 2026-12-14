@@ -71,6 +71,10 @@ class TestLoopResilience(unittest.TestCase):
             stats = loop.run(steps=3, interval_s=0)
 
             self.assertEqual(stats.windows, 3)
+            self.assertEqual(stats.requested_windows, 3)
+            self.assertEqual(stats.observed_windows, 2)
+            self.assertEqual(stats.observation_errors, 1)
+            self.assertEqual(stats.empty_windows, 0)
             self.assertEqual(stats.decisions, 1)
             self.assertEqual(stats.applied, 1)
             self.assertEqual(stats.failed, 0)
@@ -92,6 +96,8 @@ class TestLoopResilience(unittest.TestCase):
             stats = loop.run(steps=1, interval_s=0)
 
             self.assertTrue(stats.degraded)
+            self.assertEqual(stats.observed_windows, 1)
+            self.assertEqual(stats.degraded_windows, 1)
             self.assertEqual(stats.decisions, 0)
             records = list(read_decisions(log.path))
             self.assertEqual(len(records), 1)

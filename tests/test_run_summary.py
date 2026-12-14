@@ -43,7 +43,7 @@ class TestRunSummary(unittest.TestCase):
 
             self.assertEqual(code, 0)
             data = json.loads(summary.read_text(encoding="utf-8"))
-            self.assertEqual(data["schema_version"], "0.1")
+            self.assertEqual(data["schema_version"], "0.2")
             self.assertEqual(data["profile"], str(PROFILE))
             self.assertEqual(data["backend"], "mock")
             self.assertEqual(data["observer"], "simulated")
@@ -58,6 +58,23 @@ class TestRunSummary(unittest.TestCase):
             self.assertFalse(data["degraded"])
             self.assertLessEqual(data["started_ts"], data["finished_ts"])
             self.assertGreaterEqual(data["duration_ms"], 0)
+
+            quality = data["data_quality"]
+            self.assertEqual(quality["verdict"], "ok")
+            self.assertTrue(quality["reportable"])
+            self.assertEqual(quality["reasons"], [])
+            self.assertEqual(quality["requested_windows"], 30)
+            self.assertEqual(quality["attempted_windows"], 30)
+            self.assertEqual(quality["observed_windows"], 30)
+            self.assertEqual(quality["usable_windows"], 30)
+            self.assertEqual(quality["coverage_ratio"], 1.0)
+            self.assertEqual(quality["usable_ratio"], 1.0)
+            self.assertEqual(quality["empty_windows"], 0)
+            self.assertEqual(quality["switching_windows"], 0)
+            self.assertEqual(quality["ts_regressions"], 0)
+            self.assertEqual(quality["duplicate_ts"], 0)
+            self.assertEqual(quality["ts_gaps"], 0)
+            self.assertIsNone(quality["source"])
 
             with redirect_stdout(io.StringIO()):
                 code = main(["validate", "decisions", str(log)])

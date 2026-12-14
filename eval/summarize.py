@@ -242,6 +242,10 @@ def cmd_summary(args):
     degraded = None
     failed = None
     agent_note = "not adaptive"
+    agent_summary_schema = None
+    agent_data_quality = None
+    agent_data_quality_reasons = None
+    agent_reportable = None
     if getattr(args, "adaptive", 0):
         doc, agent_note = load_agent_summary(args.dir)
         if doc is not None:
@@ -249,9 +253,17 @@ def cmd_summary(args):
             applied = doc.get("applied")
             failed = doc.get("failed")
             degraded = doc.get("degraded")
+            agent_summary_schema = doc.get("schema_version")
             switch_count = applied
             if isinstance(decisions, int) and decisions > 0 and isinstance(failed, int):
                 degradation_rate = round(failed / float(decisions), 6)
+            quality = doc.get("data_quality")
+            if isinstance(quality, dict):
+                agent_data_quality = quality.get("verdict")
+                agent_data_quality_reasons = quality.get("reasons")
+                agent_reportable = quality.get("reportable")
+            else:
+                agent_note += "; data_quality missing (schema %s)" % agent_summary_schema
 
     data = {
         "schema_version": "0.2",
@@ -271,8 +283,12 @@ def cmd_summary(args):
         "degradation_rate": degradation_rate,
         "degraded": degraded,
         "failed": failed,
+        "agent_summary_schema": agent_summary_schema,
+        "agent_data_quality": agent_data_quality,
+        "agent_data_quality_reasons": agent_data_quality_reasons,
+        "agent_reportable": agent_reportable,
         "agent_summary_note": agent_note,
-        "methodology": "team-repo docs/methodology.md v0.1 (60s steady, 10s warmup, N=5, median+IQR)",
+        "methodology": "team-repo docs/methodology.md v0.3 (60s steady, 10s warmup, N=5, median+IQR; agent data_quality required)",
         "note": ("placeholder values are null; never cite them as results" if not measured
                  else "produced from measured raw files"),
     }
