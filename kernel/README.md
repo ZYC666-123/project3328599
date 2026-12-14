@@ -14,8 +14,7 @@
    `docs/interface.md` §1。
    - **D2 先交 mock**：不真切换，sleep 300 ms 返回 ok。B 拿到 mock 当天就能跑通闭环。
    - **D7 交真实实现**：`apply(scx_simple)`、`apply(scx_rusty)` 可热切换、可回滚。
-3. `kernel/scx_ace/`：基于 scx 模板改造的调度器，参数化 slice / 抢占粒度 / 亲和性，
-   面向 6.12 kfunc 编写，scx 基线为 v1.0.10（见 `docs/kernel-decision.md`）。
+3. 自研调度器 `scx_ace` 由 Issue #19 跟踪，当前真实 D7 验收使用 `scx_simple` 和 `scx_rusty`。
 4. `kernel/tests/`：loader 错误分支、切换时序、watchdog fallback 的单测。
 5. L2-stock 兼容冒烟：openEuler 24.03-SP3 默认 6.6 内核上
    `make && python3 -m agent.cli run --profile config/profiles/l2-degraded.yaml`
@@ -42,5 +41,5 @@
 ## A3 / D7 交付状态（2026-12-10）
 
 - **A3 observer 实现已加入**：`kernel/observer/` 使用 libbpf CO-RE/BTF 采集 sched_wakeup、sched_switch runnable latency，用户态聚合 1 Hz 指标并写入 `/var/lib/ace/observations.jsonl`。构建与 schema CI 已通过；目标机 BPF attach、cgroup 数据和 Agent validate 仍需在 openEuler 6.12.119 实机完成。
-- **D7 policy_service 已合入**：PR #9 已进入 main。后续 P1-0 加固与真机验收脚本在 `feature/d7-p1-real-acceptance` 分支。
+- **D7 policy_service 已合入**：PR #9 已进入 main，#22 补充进程退出修复和构建助手，#15 补充评测交接文档。真机执行命令见 [L2-bare 证据与回执](policy_service/L2-bare-evidence.md)。
 - **实机验收状态不能由 CI 替代**：A3 JSONL 校验与 D7 `apply(scx_simple) → apply(scx_rusty) → unload` 必须在目标机执行并留存日志；未执行前标记 BLOCKED。

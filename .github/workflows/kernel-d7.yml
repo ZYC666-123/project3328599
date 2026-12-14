@@ -27,3 +27,11 @@ jobs:
         run: python -m unittest discover -s kernel/policy_service/tests -v
       - name: SCX build helper shell syntax
         run: bash -n kernel/scx/build-scx-v1.0.10.sh
+      - name: Evidence collector preflight
+        run: |
+          collector=kernel/policy_service/collect-d7-evidence.sh
+          bash -n "$collector"
+          bash "$collector" --help
+          status=0
+          bash "$collector" || status=$?
+          test "$status" -eq 2
