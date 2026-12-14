@@ -291,6 +291,73 @@ class TestCgroupActuator(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertEqual((target / "cpu.weight").read_text(encoding="ascii"), "100")
 
+    def test_partial_write_reports_what_was_applied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "ace.slice"
+            target.mkdir()
+            (target / "cpu.weight").touch()
+            (target / "cpu.max").mkdir()
+            actuator = CgroupActuator(
+                CgroupActionConfig(
+                    enabled=True,
+                    root=root,
+                    allowed_paths=frozenset({"ace.slice"}),
+                )
+            )
+
+            result = actuator.apply(
+                "ace.slice", cpu_weight=200, cpu_max="50000 100000"
+            )
+
+            self.assertFalse(result["ok"])
+            self.assertTrue(result["applied"])
+            self.assertEqual(result["writes"], {"cpu.weight": "200"})
+            self.assertIn("cpu.max", result["error"])
+
+    def test_symlink_escape_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "root"
+            outside = base / "outside"
+            root.mkdir()
+            outside.mkdir()
+            (outside / "cpu.weight").touch()
+            (root / "ace.slice").symlink_to(outside, target_is_directory=True)
+            actuator = CgroupActuator(
+                CgroupActionConfig(
+                    enabled=True,
+                    root=root,
+                    allowed_paths=frozenset({"ace.slice"}),
+                )
+            )
+
+            result = actuator.apply("ace.slice", cpu_weight=100)
+
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["applied"])
+            self.assertIn("escapes", result["error"])
+            self.assertEqual(
+                (outside / "cpu.weight").read_text(encoding="ascii"), ""
+            )
+
+    def test_root_directory_target_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            actuator = CgroupActuator(
+                CgroupActionConfig(
+                    enabled=True,
+                    root=root,
+                    allowed_paths=frozenset({"."}),
+                )
+            )
+
+            result = actuator.apply(".", cpu_weight=100)
+
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["applied"])
+            self.assertIn("path", result["error"])
+
     def test_profile_wiring_defaults_to_disabled(self) -> None:
         actuator = resource_control_from_profile({})
         self.assertFalse(actuator.enabled)

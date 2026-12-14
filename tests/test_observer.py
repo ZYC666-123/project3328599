@@ -77,6 +77,20 @@ class TestJsonlObserver(unittest.TestCase):
             self.assertEqual(diagnostics["invalid_records"], 0)
             self.assertEqual(diagnostics["skipped_records"], 5)
 
+    def test_missing_fields_in_latest_line_are_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(line(2000) + b'{"ts": 3000}\n')
+            observer = JsonlObserver(path)
+
+            result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 2000)
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["invalid_records"], 1)
+            self.assertEqual(diagnostics["skipped_records"], 0)
+
     def test_backlog_and_newer_bad_lines_are_counted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "observations.jsonl"

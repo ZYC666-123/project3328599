@@ -108,8 +108,7 @@ class ContextualBandit:
                 names.append(name)
         if available is not None:
             allowed = set(available)
-            filtered = [name for name in names if name in allowed]
-            names = filtered or [default]
+            names = [name for name in names if name in allowed]
         return names
 
     def select(
@@ -120,6 +119,10 @@ class ContextualBandit:
         available: Iterable[str] | None = None,
     ) -> str:
         names = self.candidates(load_class, default, available)
+        if not names:
+            raise ValueError(
+                f"no available learning candidate for {load_class!r}"
+            )
         if not self.enabled or len(names) == 1:
             return names[0]
 

@@ -117,6 +117,25 @@ class TestDataQualityVerdict(unittest.TestCase):
         self.assertIn("4 backlog records skipped", quality["reasons"])
         self.assertIn("1 observer read errors", quality["reasons"])
 
+    def test_status_log_and_backlog_warnings_are_visible(self) -> None:
+        stats = observed_stats(3, status_errors=1, log_errors=2)
+
+        quality = build_data_quality(
+            stats,
+            {
+                "kind": "jsonl",
+                "missing_polls": 1,
+                "backlog_reads_limited": 1,
+                "oversized_partials_dropped": 1,
+            },
+        )
+
+        self.assertIn("1 backend status errors", quality["reasons"])
+        self.assertIn("2 decision log write errors", quality["reasons"])
+        self.assertIn("1 polls with missing source file", quality["reasons"])
+        self.assertIn("1 backlog reads were size-limited", quality["reasons"])
+        self.assertIn("1 oversized partial records dropped", quality["reasons"])
+
     def test_failed_or_degraded_runs_are_not_reportable(self) -> None:
         failed = build_data_quality(observed_stats(3, failed=1))
         degraded = build_data_quality(observed_stats(3, degraded=True))

@@ -38,6 +38,7 @@ class LoopStats:
     empty_windows: int = 0
     observation_errors: int = 0
     status_errors: int = 0
+    log_errors: int = 0
     switching_windows: int = 0
     degraded_windows: int = 0
     first_ts: int | None = None
@@ -220,7 +221,7 @@ class AgentLoop:
 
             noop = result.ok and status.ops == decision.policy
             stats.decisions += 1
-            self.log.append(
+            self._append_log(
                 {
                     "ts": observation.ts,
                     "trigger": "router",
@@ -243,7 +244,8 @@ class AgentLoop:
                     "fallback": status.fallback,
                     "degraded": degraded,
                     "features": observation.to_dict(),
-                }
+                },
+                stats,
             )
 
             if result.ok:
@@ -322,7 +324,7 @@ class AgentLoop:
         stats.rollbacks += 1
         result = self._restore_policy(pending.from_policy)
         self.router.rollback(observation.ts)
-        self.log.append(
+        self._append_log(
             {
                 "ts": observation.ts,
                 "trigger": "rollback",
@@ -343,7 +345,8 @@ class AgentLoop:
                 "degraded": False,
                 "verification": verification.to_dict(),
                 "features": observation.to_dict(),
-            }
+            },
+            stats,
         )
 
         target = pending.from_policy or "eevdf"
@@ -438,7 +441,7 @@ class AgentLoop:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
-        self.log.append(
+        self._append_log(
             self._event_record(
                 observation,
                 trigger,
@@ -446,7 +449,8 @@ class AgentLoop:
                 reason,
                 from_class=previous_class,
                 degradation=outcome,
-            )
+            ),
+            stats,
         )
         detail = (
             "applied"
@@ -483,6 +487,13 @@ class AgentLoop:
             "degradation": degradation,
             "features": observation.to_dict(),
         }
+
+    def _append_log(self, record: dict, stats: LoopStats) -> None:
+        try:
+            self.log.append(record)
+        except OSError as exc:
+            stats.log_errors += 1
+            self._say(f"decision log unavailable: {exc}")
 
     def _say(self, message: str) -> None:
         if self.echo:

@@ -103,6 +103,8 @@ def build_data_quality(stats: LoopStats, source: dict | None = None) -> dict:
         warnings.append(f"{stats.observation_errors} observation read errors")
     if stats.status_errors:
         warnings.append(f"{stats.status_errors} backend status errors")
+    if stats.log_errors:
+        warnings.append(f"{stats.log_errors} decision log write errors")
     if stats.ts_regressions:
         warnings.append(f"{stats.ts_regressions} timestamp regressions")
     if stats.duplicate_ts:

@@ -63,11 +63,32 @@ class Status:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Status":
+        state = data.get("state", "disabled")
+        if not isinstance(state, str) or state not in (
+            "disabled",
+            "enabling",
+            "enabled",
+            "disabling",
+        ):
+            raise ValueError(f"state must be a valid status value, got {state!r}")
+        ops = data.get("ops")
+        if ops is not None and not isinstance(ops, str):
+            raise ValueError(f"ops must be a string or null, got {ops!r}")
+        uptime_ms = data.get("uptime_ms", 0)
+        if (
+            isinstance(uptime_ms, bool)
+            or not isinstance(uptime_ms, int)
+            or uptime_ms < 0
+        ):
+            raise ValueError(f"uptime_ms must be an integer >= 0, got {uptime_ms!r}")
+        fallback = data.get("fallback", False)
+        if not isinstance(fallback, bool):
+            raise ValueError(f"fallback must be a boolean, got {fallback!r}")
         return cls(
-            state=str(data.get("state", "disabled")),
-            ops=data.get("ops"),
-            uptime_ms=int(data.get("uptime_ms", 0)),
-            fallback=bool(data.get("fallback", False)),
+            state=state,
+            ops=ops,
+            uptime_ms=uptime_ms,
+            fallback=fallback,
         )
 
 

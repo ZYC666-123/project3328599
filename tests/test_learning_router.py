@@ -74,6 +74,14 @@ class TestContextualBandit(unittest.TestCase):
             "scx_rusty",
         )
 
+    def test_all_unavailable_candidates_do_not_fall_back(self) -> None:
+        bandit = ContextualBandit(learning_config())
+        self.assertEqual(
+            bandit.candidates("latency", "scx_lavd", {"scx_simple"}), []
+        )
+        with self.assertRaises(ValueError):
+            bandit.select("latency/u4/n2/p3", "latency", "scx_lavd", {"scx_simple"})
+
     def test_state_persists_across_instances(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "router-learning.json")
@@ -292,6 +300,50 @@ class TestLoopLearningIntegration(unittest.TestCase):
             self.assertEqual(stats.learning_updates, 1)
             context = next(iter(router.learning._contexts))
             self.assertEqual(router.learning.stats(context)["arms"]["scx_lavd"]["total"], 0.5)
+
+    def test_graded_reward_clamps_near_zero_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = RouterConfig.from_dict(
+                {
+                    "min_dwell_ms": 0,
+                    "confirm_windows": 1,
+                    "learning": {
+                        "enabled": True,
+                        "reward_mode": "graded",
+                        "candidates": {"latency": ["scx_lavd", "scx_rusty"]},
+                    },
+                }
+            )
+            router = Router(config)
+            loop = AgentLoop(
+                backend=VerificationBackend(),
+                observer=SequenceObserver(
+                    [
+                        obs(1000),
+                        obs(2000),
+                        obs(3000),
+                        obs(4000),
+                        obs(5000),
+                    ]
+                ),
+                router=router,
+                log=DecisionLog(Path(tmp) / "decisions.jsonl"),
+                interval_ms=0,
+                echo=False,
+                verification=VerificationConfig(
+                    enabled=True,
+                    warmup_windows=1,
+                    sample_windows=3,
+                    max_regression_pct=15.0,
+                ),
+            )
+
+            stats = loop.run(steps=5, interval_s=0)
+
+            self.assertEqual(stats.applied, 1)
+            self.assertEqual(stats.learning_updates, 1)
+            context = next(iter(router.learning._contexts))
+            self.assertEqual(router.learning.stats(context)["arms"]["scx_lavd"]["total"], 0.05)
 
 
 if __name__ == "__main__":

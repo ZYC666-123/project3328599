@@ -41,6 +41,22 @@ class RouterConfig:
     policy_map: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_POLICY_MAP))
     learning: LearningConfig = field(default_factory=LearningConfig)
 
+    def __post_init__(self) -> None:
+        missing = sorted(set(_DEFAULT_POLICY_MAP) - set(self.policy_map))
+        if missing:
+            raise ValueError(
+                "policy_map missing load classes: " + ", ".join(missing)
+            )
+        invalid = [
+            name
+            for name, policy in self.policy_map.items()
+            if not isinstance(policy, str) or not policy.strip()
+        ]
+        if invalid:
+            raise ValueError(
+                "policy_map values must be non-empty strings: " + ", ".join(invalid)
+            )
+
     @classmethod
     def from_dict(cls, data: dict | None) -> "RouterConfig":
         data = data or {}
