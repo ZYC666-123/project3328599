@@ -6,7 +6,7 @@
 # skeleton  只验证参数 / 流程 / 结果目录格式；所有数据 measured=false，不进入报告。
 # real      执行真实负载并采集数据；依赖缺失则失败退出，绝不产出伪数据。
 #
-# 固定变量（methodology v0.2 §5）: governor=performance、turbo=off、P-core cpuset、预热 10s、
+# 固定变量（methodology v0.3 §5）: governor=performance、turbo=off、P-core cpuset、预热 10s、
 # 稳态 60s。正式测试必须显式传入现场确认的 --cpuset，不要默认使用 nproc 全核。
 set -euo pipefail
 
@@ -34,10 +34,10 @@ usage() {
   --profile l1|l2|l3     结果环境标签，默认 l3
                          l1=Docker；l2=openEuler 24.03-SP3（L2-bare/L2-vm 需另记）；l3=Ubuntu 26.04 附录
   --baseline a|b|c       a=原生 EEVDF；b=固定单策略；c=openEuler 6.6 默认内核
-  --adaptive             启用自适应策略（连接 policy_service，统计切换次数）
+  --adaptive             检查 policy_service socket 并读取 Agent 摘要；不会自行启动 Agent
   --reps N               重复轮次，默认 5
   --mode skeleton|real   skeleton=占位数据（默认）；real=真实测量
-  --cpuset LIST          绑核列表，默认按 nproc 取 0-(n-1)
+  --cpuset LIST          绑核列表；正式测试必须显式传入现场确认的 P-core cpuset
   --duration SEC         稳态时长，默认 60
   --warmup SEC           预热时长，默认 10
   --skip-fixed-vars      不改 governor / turbo（仅调试用，正式数据必须为 0）
@@ -130,7 +130,7 @@ echo "[1/5] env-fingerprint"
   --profile "$PROFILE" --baseline "$BASELINE" --reps "$REPS" --mode "$MODE" \
   --cpuset "$CPUSET"
 
-echo "[2/5] 固定变量 (methodology v0.1 §5)"
+echo "[2/5] 固定变量 (methodology v0.3 §5)"
 echo "  cpuset=$CPUSET  warmup=${WARMUP}s  steady=${DURATION}s"
 apply_fixed_vars
 echo "  applied=$FIXED_APPLIED ($FIXED_NOTES)"
