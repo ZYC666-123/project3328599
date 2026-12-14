@@ -148,14 +148,17 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 ```
 
 `trigger` ∈ `router | fallback | degraded | manual | rollback`。回放只依赖本文件 + 路由配置，
-不需要内核与观测数据，因此答辩时可离线重演每一次决策。`rollback` 只由切换后的
-性能验效产生，回放时跳过（它不是路由配置重演的结果）。
+不需要内核与观测数据，因此答辩时可离线重演每一次决策。回放同时比较 `policy_to` 和
+`load_class_to`：前者证明策略选择可复现，后者证明负载分类可复现。`agentctl replay --compare class`
+只按分类结果决定退出码，适合 `policy_source=learning` 的日志；学习策略选择仍受 bandit
+状态影响，策略回放需固定学习状态文件。`rollback` 只由切换后的性能验效产生，回放时跳过
+（它不是路由配置重演的结果）。
 
 `apply.noop=true` 表示目标策略已经是当前策略，backend 幂等返回成功但**没有发生切换**；
 这类记录仍会写入决策日志，但只计入 `decisions` 和 `noops`，不计入 `applied`。
 `policy_source=learning` 的记录由可选上下文 bandit 选出；默认 `learning.enabled=false`，
-此时仍按 `policy_map` 规则选择。启用学习后如需离线回放，应同时固定学习状态文件，
-或使用规则基线配置核对分类结果。
+此时仍按 `policy_map` 规则选择。学习记录用 `--compare class` 可确定性校验分类，策略差异
+单独列在回放结果的 `mismatches` 中。
 
 `trigger=rollback` 记录切换后验效失败并恢复上一策略；`policy_to` 在切换前是
 `disabled/EEVDF` 时为 `null`：

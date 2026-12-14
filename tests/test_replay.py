@@ -9,9 +9,11 @@ from pathlib import Path
 
 from agent.backend import MockBackend
 from agent.decisions import DecisionLog, read_decisions, replay
+from agent.learning import LearningConfig
 from agent.loop import AgentLoop
+from agent.models import Observation
 from agent.observer import SimulatedObserver
-from agent.router import Router, RouterConfig
+from agent.router import LoadClass, Router, RouterConfig
 
 START_TS = 1_700_000_000_000
 
@@ -28,6 +30,14 @@ class RecordingDegradation:
             "path": "ace.slice",
             "writes": {"cpu.weight": "100"},
         }
+
+
+class SequenceObserver:
+    def __init__(self, observations: list[Observation]):
+        self._observations = list(observations)
+
+    def next_observation(self) -> Observation | None:
+        return self._observations.pop(0) if self._observations else None
 
 
 def run_demo(tmp: str, steps: int = 30) -> tuple:
@@ -109,15 +119,65 @@ class TestReplay(unittest.TestCase):
             self.assertEqual(result.matched, stats.decisions)
             self.assertEqual(result.mismatches, [])
             self.assertTrue(result.ok)
+            self.assertEqual(result.class_total, stats.decisions)
+            self.assertEqual(result.class_matched, stats.decisions)
+            self.assertEqual(result.class_mismatches, [])
+            self.assertTrue(result.classification_ok)
 
     def test_replay_detects_config_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            _, path = run_demo(tmp)
+            stats, path = run_demo(tmp)
             drifted = RouterConfig()
             drifted.policy_map["latency"] = "scx_rusty"
             result = replay(path, Router(drifted))
             self.assertTrue(result.mismatches)
             self.assertLess(result.matched, result.total)
+            self.assertEqual(result.class_total, stats.decisions)
+            self.assertEqual(result.class_mismatches, [])
+            self.assertTrue(result.classification_ok)
+
+    def test_class_replay_ignores_learning_policy_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            observation = Observation(
+                ts=1_700_000_001_000, util=0.95, nr_running=6.0, runq_p99_us=800
+            )
+            learning = LearningConfig(
+                enabled=True,
+                candidates={"throughput": ("scx_rusty", "scx_lavd")},
+            )
+            router = Router(
+                RouterConfig(
+                    min_dwell_ms=0,
+                    confirm_windows=1,
+                    learning=learning,
+                )
+            )
+            context = router.learning.context_key("throughput", observation)
+            router.record_reward(LoadClass.THROUGHPUT, "scx_rusty", -1.0, context=context)
+            router.record_reward(LoadClass.THROUGHPUT, "scx_lavd", 1.0, context=context)
+
+            path = Path(tmp) / "learned.jsonl"
+            loop = AgentLoop(
+                backend=MockBackend(switch_ms=0),
+                observer=SequenceObserver([observation, observation]),
+                router=router,
+                log=DecisionLog(path),
+                interval_ms=0,
+                echo=False,
+            )
+            stats = loop.run(steps=2, interval_s=0)
+
+            record = next(
+                record for record in read_decisions(path) if record["trigger"] == "router"
+            )
+            self.assertEqual(record["policy_source"], "learning")
+            self.assertEqual(record["policy_to"], "scx_lavd")
+
+            result = replay(path, Router())
+            self.assertEqual(result.total, stats.decisions)
+            self.assertTrue(result.mismatches)
+            self.assertTrue(result.classification_ok)
+            self.assertEqual(result.class_mismatches, [])
 
 
 if __name__ == "__main__":

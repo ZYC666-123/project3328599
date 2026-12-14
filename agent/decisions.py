@@ -40,10 +40,27 @@ class ReplayResult:
     total: int = 0
     matched: int = 0
     mismatches: list[dict] = field(default_factory=list)
+    class_total: int = 0
+    class_matched: int = 0
+    class_mismatches: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return self.total > 0 and not self.mismatches
+
+    @property
+    def classification_ok(self) -> bool:
+        return self.class_total > 0 and not self.class_mismatches
+
+    def to_dict(self) -> dict:
+        return {
+            "total": self.total,
+            "matched": self.matched,
+            "mismatches": self.mismatches,
+            "class_total": self.class_total,
+            "class_matched": self.class_matched,
+            "class_mismatches": self.class_mismatches,
+        }
 
 
 def replay(path: str | Path, router: Router) -> ReplayResult:
@@ -87,5 +104,19 @@ def replay(path: str | Path, router: Router) -> ReplayResult:
         else:
             result.mismatches.append(
                 {"ts": record.get("ts"), "expected": expected, "actual": actual}
+            )
+
+        expected_class = record.get("load_class_to")
+        actual_class = decision.load_class.value if decision else None
+        result.class_total += 1
+        if actual_class == expected_class:
+            result.class_matched += 1
+        else:
+            result.class_mismatches.append(
+                {
+                    "ts": record.get("ts"),
+                    "expected": expected_class,
+                    "actual": actual_class,
+                }
             )
     return result

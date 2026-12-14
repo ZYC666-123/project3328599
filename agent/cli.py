@@ -60,6 +60,12 @@ def _parser() -> argparse.ArgumentParser:
     replay_cmd = sub.add_parser("replay", help="replay decisions.jsonl through the router")
     replay_cmd.add_argument("path")
     replay_cmd.add_argument("--profile", required=True)
+    replay_cmd.add_argument(
+        "--compare",
+        choices=("policy", "class"),
+        default="policy",
+        help="which replay result controls the exit code (default: policy)",
+    )
 
     tools_cmd = sub.add_parser("tools", help="inspect the standardised tool registry")
     tools_sub = tools_cmd.add_subparsers(dest="action", required=True)
@@ -247,13 +253,9 @@ def _cmd_unload(args) -> int:
 def _cmd_replay(args) -> int:
     router = router_from_profile(load_profile(args.profile))
     result = replay(args.path, router)
-    _print_json(
-        {
-            "total": result.total,
-            "matched": result.matched,
-            "mismatches": result.mismatches,
-        }
-    )
+    _print_json(result.to_dict())
+    if args.compare == "class":
+        return 0 if result.classification_ok else 1
     return 0 if result.ok else 1
 
 
