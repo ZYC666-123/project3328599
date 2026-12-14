@@ -195,6 +195,39 @@ class ScxBackendTests(unittest.TestCase):
         self.assertEqual(len(proc.wait_timeouts), 2)
         self.assertLessEqual(sum(proc.wait_timeouts), budget + 1e-9)
 
+    def test_terminate_process_does_not_kill_after_sigterm_finishes_past_budget(self):
+        import time
+
+        class SlowTerminatedProcess:
+            def __init__(self):
+                self.returncode = None
+                self.killed = False
+                self.wait_calls = 0
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                # Model a child that exits cleanly just after the shared
+                # 50 ms stop budget has elapsed.
+                time.sleep(0.06)
+                self.returncode = 0
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                self.wait_calls += 1
+                return self.returncode
+
+        proc = SlowTerminatedProcess()
+        self.backend._terminate_process(proc, timeout=0.05)
+
+        self.assertEqual(proc.poll(), 0)
+        self.assertFalse(proc.killed, "SIGKILL must not target an already-exited child")
+        self.assertEqual(proc.wait_calls, 0)
+
     def test_d7_shell_launchers_pass_bash_syntax_check(self):
         repo_root = Path(__file__).resolve().parents[3]
         for relative in (
