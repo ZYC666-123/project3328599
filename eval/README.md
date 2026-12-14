@@ -1,6 +1,6 @@
 # eval/ — 评测与数据交付
 
-版本：2026-12-11；依据 `docs/methodology.md` v0.3、`docs/interface.md` v0.5 与 Issue #12。
+版本：2026-12-14；依据 `docs/methodology.md` v0.3、`docs/interface.md` v0.5 与 Issue #12。
 
 本目录负责 workload 执行、原始数据整理、统计汇总和图表生成。性能结论必须来自可追溯的 `measured=true` 原始数据；skeleton 占位数据不得进入报告。
 
