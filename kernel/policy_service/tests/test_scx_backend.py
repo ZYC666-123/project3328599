@@ -233,6 +233,7 @@ class ScxBackendTests(unittest.TestCase):
         for relative in (
             "kernel/policy_service/run-scx.sh",
             "kernel/policy_service/verify-d7-real.sh",
+            "kernel/scx/build-scx-v1.0.10.sh",
         ):
             script = repo_root / relative
             result = subprocess.run(
