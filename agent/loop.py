@@ -12,7 +12,7 @@ from .cgroup import DegradationController, NoopDegradation
 from .decisions import DecisionLog
 from .models import ApplyResult, ErrorCode, Observation
 from .observer import Observer
-from .router import Router, RouterConfig
+from .router import LoadClass, Router, RouterConfig
 from .verification import (
     PendingVerification,
     VerificationConfig,
@@ -30,6 +30,8 @@ class LoopStats:
     applied: int = 0
     failed: int = 0
     rollbacks: int = 0
+    noops: int = 0
+    learning_updates: int = 0
     degraded: bool = False
 
 
@@ -55,6 +57,7 @@ class AgentLoop:
         self.degradation = degradation or NoopDegradation()
         self.verifier = Verifier(verification)
         self._pending_verification: PendingVerification | None = None
+        self._pending_learning: tuple[LoadClass, str, str | None] | None = None
         self._reload_loader = reload_loader
         self._reload_requested = False
 
@@ -73,6 +76,19 @@ class AgentLoop:
         except Exception as exc:  # A bad edit must not stop the running loop.
             self._say(f"profile reload failed, keeping current settings: {exc}")
             return
+        list_policies = getattr(self.backend, "list_policies", None)
+        if list_policies is not None:
+            try:
+                available = {policy.name for policy in list_policies()}
+            except BackendError:
+                available = set()
+            missing = sorted(set(router_config.policy_map.values()) - available)
+            if available and missing:
+                self._say(
+                    "profile reload rejected; policy_map references unavailable "
+                    "policies: " + ", ".join(missing)
+                )
+                return
         self.router.reload_config(router_config)
         self.verifier.config = verification
         self._say("profile reloaded; new thresholds apply to future decisions")
@@ -85,7 +101,12 @@ class AgentLoop:
         while steps is None or stats.windows < steps:
             self._maybe_reload()
             stats.windows += 1
-            observation = self.observer.next_observation()
+            try:
+                observation = self.observer.next_observation()
+            except OSError as exc:
+                self._say(f"observation unavailable: {exc}")
+                self._sleep(interval)
+                continue
             if observation is None:
                 self._sleep(interval)
                 continue
@@ -100,6 +121,7 @@ class AgentLoop:
             if status.fallback and not degraded:
                 degraded = True
                 self._pending_verification = None
+                self._pending_learning = None
                 self._enter_degraded(
                     observation,
                     "fallback",
@@ -125,9 +147,15 @@ class AgentLoop:
                     self._sleep(interval)
                     continue
                 self._pending_verification = None
+                learning = self._pending_learning
+                self._pending_learning = None
                 if verification.ok:
+                    if learning is not None:
+                        self._record_learning(*learning, 1.0, stats)
                     self._say(f"post-switch verification passed for {pending.policy}")
                 else:
+                    if learning is not None:
+                        self._record_learning(*learning, -1.0, stats)
                     if self._handle_verification_failure(
                         pending, observation, verification, stats
                     ):
@@ -145,6 +173,7 @@ class AgentLoop:
             except BackendError as exc:
                 result = ApplyResult.failure(ErrorCode.UNKNOWN, str(exc))
 
+            noop = result.ok and status.ops == decision.policy
             stats.decisions += 1
             self.log.append(
                 {
@@ -158,8 +187,11 @@ class AgentLoop:
                     "confidence": decision.confidence,
                     "confirm_windows": decision.confirm_windows,
                     "dwell_ms": decision.dwell_ms,
+                    "policy_source": decision.policy_source,
+                    "learning_context": decision.learning_context,
                     "apply": {
                         "ok": result.ok,
+                        "noop": noop,
                         "switch_ms": result.switch_ms,
                         "error": result.error,
                     },
@@ -170,21 +202,51 @@ class AgentLoop:
             )
 
             if result.ok:
-                stats.applied += 1
-                self._pending_verification = self.verifier.start(
-                    decision.from_class,
-                    decision.load_class,
-                    status.ops,
-                    decision.policy,
-                    observation,
-                )
-                self._say(
-                    f"switch {decision.from_class.value} -> {decision.load_class.value}: "
-                    f"{status.ops or 'eevdf'} -> {decision.policy} "
-                    f"({result.switch_ms} ms, conf {decision.confidence})"
-                )
+                if noop:
+                    stats.noops += 1
+                    self._pending_verification = None
+                    self._pending_learning = None
+                    self._say(
+                        f"class {decision.from_class.value} -> {decision.load_class.value}: "
+                        f"{decision.policy} already active, no switch"
+                    )
+                else:
+                    stats.applied += 1
+                    self._pending_verification = self.verifier.start(
+                        decision.from_class,
+                        decision.load_class,
+                        status.ops,
+                        decision.policy,
+                        observation,
+                    )
+                    if self._pending_verification is None:
+                        self._record_learning(
+                            decision.load_class,
+                            decision.policy,
+                            decision.learning_context,
+                            1.0,
+                            stats,
+                        )
+                    else:
+                        self._pending_learning = (
+                            decision.load_class,
+                            decision.policy,
+                            decision.learning_context,
+                        )
+                    self._say(
+                        f"switch {decision.from_class.value} -> {decision.load_class.value}: "
+                        f"{status.ops or 'eevdf'} -> {decision.policy} "
+                        f"({result.switch_ms} ms, conf {decision.confidence})"
+                    )
             else:
                 stats.failed += 1
+                self._record_learning(
+                    decision.load_class,
+                    decision.policy,
+                    decision.learning_context,
+                    -1.0,
+                    stats,
+                )
                 self.router.rollback()
                 code = (result.error or {}).get("code")
                 if code == ErrorCode.NOT_SUPPORTED.value:
@@ -265,6 +327,20 @@ class AgentLoop:
         except BackendError as exc:
             return ApplyResult.failure(ErrorCode.UNKNOWN, str(exc))
 
+    def _record_learning(
+        self,
+        load_class: LoadClass,
+        policy: str,
+        context: str | None,
+        reward: float,
+        stats: LoopStats,
+    ) -> None:
+        record = getattr(self.router, "record_reward", None)
+        if record is None:
+            return
+        if record(load_class, policy, reward, context=context):
+            stats.learning_updates += 1
+
     def _enter_degraded(
         self,
         observation: Observation,
@@ -276,7 +352,9 @@ class AgentLoop:
         reset_router: bool = False,
     ) -> None:
         self._pending_verification = None
+        self._pending_learning = None
         stats.degraded = True
+        previous_class = self.router.current
         if reset_router:
             self.router.reset()
 
@@ -290,7 +368,14 @@ class AgentLoop:
             }
 
         self.log.append(
-            self._event_record(observation, trigger, ops, reason, degradation=outcome)
+            self._event_record(
+                observation,
+                trigger,
+                ops,
+                reason,
+                from_class=previous_class,
+                degradation=outcome,
+            )
         )
         detail = (
             "applied"
@@ -305,12 +390,15 @@ class AgentLoop:
         trigger: str,
         ops: str | None,
         reason: str,
+        from_class: LoadClass | None = None,
         degradation: dict | None = None,
     ) -> dict:
         return {
             "ts": observation.ts,
             "trigger": trigger,
-            "load_class_from": self.router.current.value,
+            "load_class_from": (
+                from_class if from_class is not None else self.router.current
+            ).value,
             "load_class_to": None,
             "policy_from": ops,
             "policy_to": None,

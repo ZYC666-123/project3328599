@@ -83,6 +83,13 @@ class SimulatedObserver:
 class JsonlObserver:
     """Tails a 1 Hz JSONL file written by the kernel-side eBPF collector."""
 
+    # A single observation line is a few hundred bytes. Anything larger without
+    # a newline is corrupt data and must not grow memory without bound.
+    MAX_PARTIAL_BYTES = 1 << 20
+    # Only the newest line is returned, so a huge backlog can be skipped instead
+    # of parsed window by window.
+    MAX_READ_BYTES = 4 << 20
+
     def __init__(self, path: str | Path):
         self._path = Path(path)
         self._offset = 0
@@ -90,6 +97,17 @@ class JsonlObserver:
         self._inode: tuple[int, int] | None = None
 
     def next_observation(self) -> Observation | None:
+        try:
+            return self._poll()
+        except OSError:
+            # Rotation can remove the file between exists() and open(); skip the
+            # window and retry from the start on the next call.
+            self._inode = None
+            self._offset = 0
+            self._buffer = b""
+            return None
+
+    def _poll(self) -> Observation | None:
         if not self._path.exists():
             self._inode = None
             self._offset = 0
@@ -107,23 +125,28 @@ class JsonlObserver:
             if size < self._offset:
                 self._offset = 0
                 self._buffer = b""
-            handle.seek(self._offset)
-            chunk = handle.read()
-            self._offset += len(chunk)
+            start = self._offset
+            if size - start > self.MAX_READ_BYTES:
+                start = size - self.MAX_READ_BYTES
+                self._buffer = b""
+            handle.seek(start)
+            chunk = handle.read(size - start)
+            self._offset = start + len(chunk)
         if not chunk:
             return None
         self._buffer += chunk
         lines = self._buffer.split(b"\n")
         self._buffer = lines.pop()
-        latest: Observation | None = None
-        for line in lines:
+        if len(self._buffer) > self.MAX_PARTIAL_BYTES:
+            self._buffer = b""
+        for line in reversed(lines):
             if not line.strip():
                 continue
             try:
-                latest = Observation.from_dict(json.loads(line))
+                return Observation.from_dict(json.loads(line))
             except (TypeError, ValueError, json.JSONDecodeError, KeyError):
                 continue
-        return latest
+        return None
 
 
 def observer_from_spec(kind: str, path: str | None = None, seed: int = 7) -> Observer:

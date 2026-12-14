@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # L3 — 主数据实验台：裸机 Ubuntu 26.04（6.12.119 内核），对接队友的 policy_service。
 # 运行前：taskset 绑核由 harness 负责；governor 固定 performance；关 turbo。
+# 本 profile 需要 scx_lavd / scx_bpfland；D7 真机只有 simple/rusty 时改用 l3-d7.yaml。
 mode: l3
 cpuset: "0-15"
 governor: performance
@@ -34,6 +35,16 @@ router:
     throughput: scx_rusty
     mixed: scx_bpfland
     idle: scx_simple
+  # 上下文 bandit：默认关闭，保持规则基线可复现；启用时建议同时打开 verification。
+  learning:
+    enabled: false
+    exploration: 0.5
+    state_path: results/router-learning.json
+    candidates:
+      latency: [scx_lavd, scx_rusty]
+      throughput: [scx_rusty, scx_lavd]
+      mixed: [scx_bpfland, scx_rusty]
+      idle: [scx_simple]
 
 # 切换后劣化保护；默认关闭，在 L3 真实负载上确认阈值后再启用。
 verification:

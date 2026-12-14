@@ -42,7 +42,8 @@ openEuler 24.03-LTS-SP3 上可编译、运行、测试；项目统一使用自�
 - **观测层**：eBPF 采集 `sched_switch`/`sched_wakeup`、runnable latency 分位、PSI、cgroup 用量，
   聚合成 1 秒窗口特征向量（`docs/interface.md` 定义 schema）。
 - **决策层**：规则状态机 + 阈值滞回 + 最小驻留 2.5 s，负载分四类；
-  可选进阶为上下文 bandit。LLM 只做离线参数搜索与日志解释，不进在线决策链。
+  内置可选的上下文 bandit（`router.learning.enabled`，默认关闭，UCB + 经验回放），
+  策略选择仍受 backend `/policies` 白名单约束。LLM 只做离线参数搜索与日志解释，不进在线决策链。
 - **执行层**：只依赖 `SchedulerBackend` 抽象（`agent/backend.py`），
   提供 `MockBackend`（离线单测/演示）与 `HttpBackend`（对接队友的 policy_service）。
 - **降级模式**：内核无 sched_ext（`E_NOT_SUPPORTED`）或 watchdog 触发 `fallback=true` 时，
