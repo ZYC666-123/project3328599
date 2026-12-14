@@ -1,6 +1,6 @@
 # eval/ — 评测与数据交付
 
-版本：2026-12-11；依据 `docs/methodology.md` v0.2 与 Issue #12。
+版本：2026-12-11；依据 `docs/methodology.md` v0.3、`docs/interface.md` v0.5 与 Issue #12。
 
 本目录负责 workload 执行、原始数据整理、统计汇总和图表生成。性能结论必须来自可追溯的 `measured=true` 原始数据；skeleton 占位数据不得进入报告。
 
@@ -93,5 +93,13 @@ results/<YYYYMMDD>-<profile>-b<baseline>-<timestamp>/
 - **Adaptive**：L2-bare 上 Agent + policy_service 自适应切换，单独保留 Agent 摘要和 decisions 日志。
 
 角色边界按 Issue #12：C 负责 L2-bare 主数据、L2-vm 预演、采集与报告；A 负责 scx、A3 observer、D7 和内核问题；B 负责 L1、Agent 契约/单测、validate/replay 与证据审计。
+
+## 7. Agent 摘要与数据质量
+
+Agent 运行摘要采用 `docs/interface.md` schema 0.2。汇总时保留 `data_quality.verdict`、
+`data_quality.reasons` 与 `data_quality.reportable`；旧 schema 0.1 或缺少
+`data_quality` 的摘要不得当作完整样本。当前 `summarize.py` 兼容结果目录根部与
+`run-01/agent-summary.json` 两种旧布局；每个 workload 独立启停 Agent 的生命周期接线
+由 Issue #20 跟进，完成前不得声称 harness 已实现该能力。
 
 仓库 `results/` 当前只有 `.gitkeep`，尚无已提交的正式测量结果；不得据此声称性能矩阵已完成。
