@@ -7,8 +7,9 @@ availability filtering. Learning is disabled by default so the rule map remains
 the reproducible baseline.
 
 Rewards are supplied by the loop:
-  +1  apply succeeded and post-switch verification passed (or was not requested)
-  -1  apply failed or post-switch verification rolled the policy back
+  binary (default)  +1 passed / -1 failed or rolled back
+  graded            verification score in [-1, 1], normalized by the configured
+                    regression threshold; apply failures still use -1
 """
 
 from __future__ import annotations
@@ -31,10 +32,14 @@ class LearningConfig:
     state_path: str | None = None
     max_experiences: int = 512
     replay_every: int = 32
+    reward_mode: str = "binary"
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "LearningConfig":
         data = data or {}
+        reward_mode = str(data.get("reward_mode", "binary")).lower()
+        if reward_mode not in ("binary", "graded"):
+            raise ValueError("learning.reward_mode must be 'binary' or 'graded'")
         raw_candidates = data.get("candidates") or {}
         candidates: dict[str, tuple[str, ...]] = {}
         if isinstance(raw_candidates, dict):
@@ -61,6 +66,7 @@ class LearningConfig:
             state_path=None if state_path in (None, "") else str(state_path),
             max_experiences=max(1, int(data.get("max_experiences", 512))),
             replay_every=max(1, int(data.get("replay_every", 32))),
+            reward_mode=reward_mode,
         )
 
 

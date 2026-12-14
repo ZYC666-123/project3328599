@@ -156,13 +156,14 @@ class AgentLoop:
                 self._pending_verification = None
                 learning = self._pending_learning
                 self._pending_learning = None
+                reward = self._verification_reward(verification)
                 if verification.ok:
                     if learning is not None:
-                        self._record_learning(*learning, 1.0, stats)
+                        self._record_learning(*learning, reward, stats)
                     self._say(f"post-switch verification passed for {pending.policy}")
                 else:
                     if learning is not None:
-                        self._record_learning(*learning, -1.0, stats)
+                        self._record_learning(*learning, reward, stats)
                     if self._handle_verification_failure(
                         pending, observation, verification, stats
                     ):
@@ -333,6 +334,14 @@ class AgentLoop:
             return ApplyResult(ok=True, ops=None, switch_ms=0, state="disabled")
         except BackendError as exc:
             return ApplyResult.failure(ErrorCode.UNKNOWN, str(exc))
+
+    def _verification_reward(self, verification: VerificationResult) -> float:
+        if self.router.config.learning.reward_mode != "graded":
+            return 1.0 if verification.ok else -1.0
+        reward = max(-1.0, min(1.0, float(verification.score)))
+        if abs(reward) < 0.05:
+            return 0.05 if verification.ok else -0.05
+        return reward
 
     def _record_learning(
         self,

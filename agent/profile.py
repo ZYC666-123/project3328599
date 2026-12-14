@@ -9,6 +9,8 @@ import yaml
 
 from .backend import HttpBackend, MockBackend, SchedulerBackend
 from .cgroup import (
+    CgroupActionConfig,
+    CgroupActuator,
     CgroupConfig,
     CgroupDegradation,
     DegradationController,
@@ -71,6 +73,11 @@ def degradation_from_profile(profile: dict) -> DegradationController:
 
 def verification_from_profile(profile: dict) -> VerificationConfig:
     return VerificationConfig.from_dict(profile.get("verification"))
+
+
+def resource_control_from_profile(profile: dict) -> CgroupActuator:
+    config = CgroupActionConfig.from_dict(profile.get("resource_control"))
+    return CgroupActuator(config)
 
 
 def decisions_path(profile: dict, override: str | None = None) -> Path:

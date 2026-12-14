@@ -203,6 +203,17 @@ class TestDecisionValidation(unittest.TestCase):
     def test_valid_rollback_decision(self) -> None:
         self.assertEqual(validate_decision_dict(rollback_decision()), [])
 
+    def test_verification_score_is_optional_and_bounded(self) -> None:
+        data = rollback_decision()
+        data["verification"]["score"] = 0.32
+        self.assertEqual(validate_decision_dict(data), [])
+
+        data["verification"]["score"] = 1.2
+        self.assertIn(
+            "verification.score must be a number in [-1, 1]",
+            validate_decision_dict(data),
+        )
+
     def test_rollback_requires_verification(self) -> None:
         data = rollback_decision()
         del data["verification"]

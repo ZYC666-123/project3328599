@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# 对已有 cgroup 设置 cpu.max；需在 profile 的 resource_control.allowed_paths 中。
+name: apply_cgroup_max
+description: 向已存在且被允许的 cgroup 写入 cpu.max（默认配置关闭）
+stop_on_error: true
+steps:
+  - id: apply
+    tool: act.cgroup
+    args:
+      path: ${inputs.path}
+      cpu_max: ${inputs.cpu_max}

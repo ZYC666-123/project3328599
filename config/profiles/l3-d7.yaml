@@ -38,6 +38,8 @@ router:
   learning:
     enabled: false
     exploration: 0.5
+    # binary: ±1；graded: 使用验效 score（按 max_regression_pct 归一化）
+    reward_mode: binary
     state_path: results/router-learning-d7.json
     candidates:
       latency: [scx_rusty, scx_simple]
@@ -51,6 +53,14 @@ verification:
   warmup_windows: 1
   sample_windows: 3
   max_regression_pct: 15
+
+# 显式 cgroup 动作（act.cgroup / apply_cgroup_* 技能）。默认关闭；
+# 即使打开，也只允许写 allowed_paths 中已存在的 cgroup，不创建/迁移。
+resource_control:
+  enabled: false
+  root: /sys/fs/cgroup
+  allowed_paths:
+    - ace.slice
 
 paths:
   decisions: results/decisions.jsonl

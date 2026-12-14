@@ -120,6 +120,12 @@ nproc
   目标 cgroup、以足够权限运行，并在报告中记录实际的 `degradation.writes`。默认配置下只能
   报告“已停止 scx 切换并标记降级”，不能写成已执行 cgroup 管控。
   此为官方默认环境的兼容保命绳。
+- 除降级路径外，`act.cgroup` 工具可显式对 `resource_control.allowed_paths` 中的已有
+  cgroup 写 `cpu.weight` / `cpu.max`；默认关闭，不创建 cgroup、不迁移进程。它用于演示
+  和受控运维，不是自动闭环的默认动作。
+- 学习路由默认仍用二值奖励（通过 +1 / 失败 -1），保证基线可复现；需要成本敏感奖励时
+  显式设置 `learning.reward_mode=graded`，用验效 `score`（按 `max_regression_pct` 归一化）
+  训练 bandit，并在报告中注明该轮使用了非默认奖励模式。
 
 ## 8. 结果目录与验收
 

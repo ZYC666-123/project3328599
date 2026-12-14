@@ -21,6 +21,7 @@ from .profile import (
     interval_ms,
     load_profile,
     observer_from_profile,
+    resource_control_from_profile,
     router_config_from_profile,
     router_from_profile,
     verification_from_profile,
@@ -279,14 +280,17 @@ def _cmd_tools(args) -> int:
 
 
 def _parse_inputs(items: list[str]) -> dict:
-    values: dict[str, str] = {}
+    values: dict = {}
     for item in items:
         if "=" not in item:
             raise ValueError(f"--input expects KEY=VALUE, got: {item}")
         key, value = item.split("=", 1)
         if not key:
             raise ValueError("--input key must not be empty")
-        values[key] = value
+        try:
+            values[key] = json.loads(value)
+        except json.JSONDecodeError:
+            values[key] = value
     return values
 
 
@@ -306,7 +310,11 @@ def _cmd_skill(args) -> int:
 
     profile = load_profile(args.profile)
     backend = backend_from_spec(args.backend) if args.backend else backend_from_profile(profile)
-    context = ToolContext(backend=backend, observer=observer_from_profile(profile))
+    context = ToolContext(
+        backend=backend,
+        observer=observer_from_profile(profile),
+        cgroup_actuator=resource_control_from_profile(profile),
+    )
     run = run_skill(skill, default_registry(), context, _parse_inputs(args.input))
     _print_json(run.to_dict())
     return 0 if run.ok else 1

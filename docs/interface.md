@@ -1,8 +1,9 @@
 # 联调接口契约（INTERFACE）
 
-版本：v0.3 · 2026-12-14 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
+版本：v0.4 · 2026-12-14 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
 （新增 `rollback` trigger 与运行摘要 `rollbacks` 字段）；v0.3 明确同策略 no-op 不计入
-成功切换，并新增可选的 `noops` / `learning_updates` 摘要字段。均为向后兼容增量。
+成功切换，并新增可选的 `noops` / `learning_updates` 摘要字段；v0.4 为 `verification`
+增加可选 `score`，并支持 `learning.reward_mode=binary|graded`。均为向后兼容增量。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
 
@@ -172,12 +173,23 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
  "apply": {"ok": true, "switch_ms": 120, "error": null},
  "fallback": false, "degraded": false,
  "verification": {"ok": false, "reason": "runq_p99_us regressed",
+   "score": -1.0,
    "checks": [{"metric": "runq_p99_us", "baseline": 3000,
-     "observed": 5000, "threshold": 3450, "ok": false}]},
+     "observed": 5000, "threshold": 3450,
+     "improvement_pct": -66.667, "ok": false}]},
  "features": {"ts": 1796000009123, "window_ms": 1000, "util": 0.55,
  "nr_running": 2.4, "runq_p99_us": 5000, "wakeup_rate": 1100,
  "ctx_switch_rate": 9000, "psi_cpu_some": 0.22, "psi_io_some": 0.03}}
 ```
+
+`verification.score` 是 v0.4 可选字段，范围 `[-1, 1]`：按
+`max_regression_pct` 归一化，取所有检查项中最差的 improvement。`+1` 表示达到或超过
+阈值幅度的改善，`0` 表示持平，`-1` 表示达到阈值幅度的退化。`checks[].improvement_pct`
+是同一归一化前的百分比，便于报告解释。旧日志缺这两个字段仍可通过校验。
+
+`learning.reward_mode` 默认 `binary`（通过 +1 / 失败 -1，保持旧行为可复现）；
+设为 `graded` 时，验效通过/失败都用 `verification.score` 作为奖励，apply 失败仍为 -1。
+该配置只在 B 侧生效，不改变 A 的 wire 协议。
 
 `trigger=fallback|degraded` 的记录额外带降级执行结果：
 
@@ -209,6 +221,8 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
   都是增量字段，A 的 policy_service 无需改动。
 - `v0.3`：2026-12-14 增加 `apply.noop`、摘要 `noops` / `learning_updates`，并明确
   `applied` 只统计真实切换；A 的 wire 协议无需改动。
+- `v0.4`：2026-12-14 增加可选 `verification.score` / `checks[].improvement_pct` 和
+  `learning.reward_mode`；只影响 B 侧决策日志与学习奖励，A 的 wire 协议无需改动。
 - 每周最多冻结一次版本号（v0.2、v0.3…），变更走 PR，向后兼容一个版本。
 - 任一方改字段必须同步改 `tests/contract/`；契约测试不绿，A 的 loader 不算“做完”。
 
@@ -246,7 +260,8 @@ python3 -m agent.cli validate decisions results/decisions.jsonl
 退出码 `0` 表示通过，`1` 表示格式错误，`2` 表示文件/参数错误。加 `--json` 输出
 `{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
 原因，不修改输入文件。v0.3 的 `apply.noop`、`policy_source`、`learning_context`
-以及降级结果的 `path` / `writes` 也纳入类型校验；旧版记录缺少这些可选字段仍可通过。
+以及降级结果的 `path` / `writes` 也纳入类型校验；v0.4 的 `verification.score`
+额外校验为 `[-1, 1]` 数值；旧版记录缺少这些可选字段仍可通过。
 
 ### 6.2 自适应运行摘要（C 用）
 

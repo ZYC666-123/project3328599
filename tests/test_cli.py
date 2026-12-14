@@ -11,7 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from agent.cli import main
+from agent.cli import _parse_inputs, main
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "config" / "profiles" / "l1.yaml"
@@ -37,6 +37,14 @@ class TestCliErrors(unittest.TestCase):
                 code = main(["status"])
         self.assertEqual(code, 130)
         self.assertIn("interrupted", err.getvalue())
+
+
+class TestSkillInputs(unittest.TestCase):
+    def test_inputs_keep_json_scalars(self) -> None:
+        self.assertEqual(
+            _parse_inputs(["path=ace.slice", "cpu_weight=200", "enabled=true"]),
+            {"path": "ace.slice", "cpu_weight": 200, "enabled": True},
+        )
 
 
 class TestReplayCli(unittest.TestCase):
