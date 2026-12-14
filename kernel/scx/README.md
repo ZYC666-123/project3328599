@@ -39,7 +39,7 @@ $HOME/ace-scx-artifacts/v1.0.10/
 └── manifest.txt
 \`\`\`
 
-Copy the two binaries to the agreed runtime \`ACE_SCX_BIN_DIR\` only after the build and hash review. Keep the manifest and hashes with the L2-bare environment fingerprint in Issue #17/#19.
+Copy the two binaries to the agreed runtime \`SCX_BIN_DIR\` only after the build and hash review. Keep the manifest and hashes with the L2-bare environment fingerprint in Issue #17/#19.
 
 ## Validation boundary
 
@@ -48,9 +48,9 @@ This script checks the kernel release and BTF, pins the upstream source tag, bui
 \`\`\`bash
 uname -r
 cat /sys/kernel/sched_ext/state
-sha256sum "$ACE_SCX_BIN_DIR"/scx_simple "$ACE_SCX_BIN_DIR"/scx_rusty
+sha256sum "$SCX_BIN_DIR"/scx_simple "$SCX_BIN_DIR"/scx_rusty
 sudo ACE_ENABLE_REAL_SCX=1 ACE_EXPECTED_KERNEL=6.12.119 \\
-  ACE_SCX_BIN_DIR="$ACE_SCX_BIN_DIR" bash kernel/policy_service/verify-d7-real.sh
+  SCX_BIN_DIR="$SCX_BIN_DIR" bash kernel/policy_service/verify-d7-real.sh
 \`\`\`
 
 Do not mark D7/A3 or performance tests PASS from build success alone. Preserve the real sysfs, service and kernel log evidence separately.
