@@ -83,14 +83,55 @@ class SimulatedObserver:
 class JsonlObserver:
     """Tails a 1 Hz JSONL file written by the kernel-side eBPF collector."""
 
+    # A single observation line is a few hundred bytes. Anything larger without
+    # a newline is corrupt data and must not grow memory without bound.
+    MAX_PARTIAL_BYTES = 1 << 20
+    # Only the newest line is returned, so a huge backlog can be skipped instead
+    # of parsed window by window.
+    MAX_READ_BYTES = 4 << 20
+
     def __init__(self, path: str | Path):
         self._path = Path(path)
         self._offset = 0
         self._buffer = b""
         self._inode: tuple[int, int] | None = None
+        self._missing_polls = 0
+        self._read_errors = 0
+        self._rotations = 0
+        self._truncations = 0
+        self._backlog_reads_limited = 0
+        self._oversized_partials_dropped = 0
+        self._invalid_records = 0
+        self._skipped_records = 0
+
+    def diagnostics(self) -> dict:
+        return {
+            "kind": "jsonl",
+            "missing_polls": self._missing_polls,
+            "read_errors": self._read_errors,
+            "rotations": self._rotations,
+            "truncations": self._truncations,
+            "backlog_reads_limited": self._backlog_reads_limited,
+            "oversized_partials_dropped": self._oversized_partials_dropped,
+            "invalid_records": self._invalid_records,
+            "skipped_records": self._skipped_records,
+        }
 
     def next_observation(self) -> Observation | None:
+        try:
+            return self._poll()
+        except OSError:
+            # Rotation can remove the file between exists() and open(); skip the
+            # window and retry from the start on the next call.
+            self._read_errors += 1
+            self._inode = None
+            self._offset = 0
+            self._buffer = b""
+            return None
+
+    def _poll(self) -> Observation | None:
         if not self._path.exists():
+            self._missing_polls += 1
             self._inode = None
             self._offset = 0
             self._buffer = b""
@@ -100,30 +141,47 @@ class JsonlObserver:
             inode = (stat.st_dev, stat.st_ino)
             if inode != self._inode:
                 # The collector rotated or recreated the file; start over.
+                if self._inode is not None:
+                    self._rotations += 1
                 self._inode = inode
                 self._offset = 0
                 self._buffer = b""
             size = stat.st_size
             if size < self._offset:
+                self._truncations += 1
                 self._offset = 0
                 self._buffer = b""
-            handle.seek(self._offset)
-            chunk = handle.read()
-            self._offset += len(chunk)
+            start = self._offset
+            if size - start > self.MAX_READ_BYTES:
+                self._backlog_reads_limited += 1
+                start = size - self.MAX_READ_BYTES
+                self._buffer = b""
+            handle.seek(start)
+            chunk = handle.read(size - start)
+            self._offset = start + len(chunk)
         if not chunk:
             return None
         self._buffer += chunk
         lines = self._buffer.split(b"\n")
         self._buffer = lines.pop()
-        latest: Observation | None = None
-        for line in lines:
+        if len(self._buffer) > self.MAX_PARTIAL_BYTES:
+            if self._buffer:
+                self._oversized_partials_dropped += 1
+            self._buffer = b""
+        for index in range(len(lines) - 1, -1, -1):
+            line = lines[index]
             if not line.strip():
                 continue
             try:
-                latest = Observation.from_dict(json.loads(line))
+                observation = Observation.from_dict(json.loads(line))
             except (TypeError, ValueError, json.JSONDecodeError, KeyError):
+                self._invalid_records += 1
                 continue
-        return latest
+            self._skipped_records += sum(
+                1 for older in lines[:index] if older.strip()
+            )
+            return observation
+        return None
 
 
 def observer_from_spec(kind: str, path: str | None = None, seed: int = 7) -> Observer:

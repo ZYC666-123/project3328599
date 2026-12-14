@@ -42,9 +42,13 @@ openEuler 24.03-LTS-SP3 上可编译、运行、测试；项目统一使用自�
 - **观测层**：eBPF 采集 `sched_switch`/`sched_wakeup`、runnable latency 分位、PSI、cgroup 用量，
   聚合成 1 秒窗口特征向量（`docs/interface.md` 定义 schema）。
 - **决策层**：规则状态机 + 阈值滞回 + 最小驻留 2.5 s，负载分四类；
-  可选进阶为上下文 bandit。LLM 只做离线参数搜索与日志解释，不进在线决策链。
+  内置可选的上下文 bandit（`router.learning.enabled`，默认关闭，UCB + 经验回放；
+  `reward_mode=binary|graded`，默认二值奖励保证可复现），策略选择仍受 backend
+  `/policies` 白名单约束。LLM 只做离线参数搜索与日志解释，不进在线决策链。
 - **执行层**：只依赖 `SchedulerBackend` 抽象（`agent/backend.py`），
   提供 `MockBackend`（离线单测/演示）与 `HttpBackend`（对接队友的 policy_service）。
+  另有 `act.cgroup` 工具，可向 profile 白名单内的已有 cgroup 写 `cpu.weight` / `cpu.max`
+  （默认关闭，不创建 cgroup、不迁移进程）。
 - **降级模式**：内核无 sched_ext（`E_NOT_SUPPORTED`）或 watchdog 触发 `fallback=true` 时，
   自动停止 scx 切换、标记 `degraded` 并记录原因；可按 profile 选择写入已有 cgroup 的
   `cpu.weight` / `cpu.max`（默认关闭，Agent 不创建或迁移 cgroup）。
@@ -65,6 +69,8 @@ kill -HUP <pid>
 # 查看 Tool 契约 / 运行 YAML 技能
 python3 -m agent.cli tools list
 python3 -m agent.cli skill run handle_latency_spike --profile config/profiles/l1.yaml
+python3 -m agent.cli skill run apply_cgroup_weight --profile config/profiles/l1.yaml \
+  --input path=ace.slice --input cpu_weight=200   # 需先启用 resource_control
 
 # Docker（openEuler 24.03 用户态，共享宿主 6.12.119 内核）
 docker build -f docker/Dockerfile -t ace-agent:dev .

@@ -12,6 +12,9 @@ results/*.qcow2
 results/*.jsonl
 results/*.log
 
+# 学习路由的运行时状态，按机器/轮次生成，不提交
+results/router-learning*.json
+
 # eval 骨架占位数据，不提交
 results/skeleton-*/
 
@@ -30,3 +33,7 @@ swap(B).zip
 
 # 不上传的个人阅读文档
 docs/manual-testing.md
+docs/README-运行说明.md
+
+#个人配置
+.clinerules

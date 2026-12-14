@@ -7,8 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent.cgroup import CgroupConfig, CgroupDegradation, NoopDegradation
-from agent.profile import degradation_from_profile
+from agent.cgroup import (
+    CgroupActionConfig,
+    CgroupActuator,
+    CgroupConfig,
+    CgroupDegradation,
+    NoopDegradation,
+)
+from agent.profile import degradation_from_profile, resource_control_from_profile
 
 
 class TestNoopDegradation(unittest.TestCase):
@@ -49,6 +55,8 @@ class TestCgroupDegradation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "ace.slice").mkdir()
+            (root / "ace.slice" / "cpu.weight").touch()
+            (root / "ace.slice" / "cpu.max").touch()
             controller = CgroupDegradation(
                 CgroupConfig(
                     enabled=True,
@@ -76,6 +84,7 @@ class TestCgroupDegradation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "ace.slice").mkdir()
+            (root / "ace.slice" / "cpu.weight").touch()
             controller = CgroupDegradation(
                 CgroupConfig(
                     enabled=True,
@@ -140,6 +149,164 @@ class TestCgroupDegradation(unittest.TestCase):
                     self.assertFalse(result["applied"])
                     self.assertFalse((root / "ace.slice" / "cpu.weight").exists())
                     self.assertFalse((root / "ace.slice" / "cpu.max").exists())
+
+
+class TestCgroupActuator(unittest.TestCase):
+    def test_disabled_does_not_touch_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            actuator = CgroupActuator(
+                CgroupActionConfig(enabled=False, root=root, allowed_paths=frozenset({"ace.slice"}))
+            )
+
+            result = actuator.apply("ace.slice", cpu_weight=100)
+
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["applied"])
+            self.assertEqual(result["reason"], "disabled")
+            self.assertFalse((root / "ace.slice" / "cpu.weight").exists())
+
+    def test_writes_only_allowlisted_existing_cgroup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            (root / "ace.slice" / "cpu.weight").touch()
+            (root / "ace.slice" / "cpu.max").touch()
+            actuator = CgroupActuator(
+                CgroupActionConfig(enabled=True, root=root, allowed_paths=frozenset({"ace.slice"}))
+            )
+
+            result = actuator.apply("ace.slice", cpu_weight=200, cpu_max="50000 100000")
+
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(result["applied"])
+            self.assertEqual(
+                (root / "ace.slice" / "cpu.weight").read_text(encoding="ascii"),
+                "200",
+            )
+            self.assertEqual(
+                (root / "ace.slice" / "cpu.max").read_text(encoding="ascii"),
+                "50000 100000",
+            )
+
+    def test_rejects_missing_control_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            actuator = CgroupActuator(
+                CgroupActionConfig(enabled=True, root=root, allowed_paths=frozenset({"ace.slice"}))
+            )
+
+            result = actuator.apply("ace.slice", cpu_weight=200)
+
+            self.assertFalse(result["ok"])
+            self.assertIn("cpu.weight", result["error"])
+            self.assertFalse((root / "ace.slice" / "cpu.weight").exists())
+
+    def test_rejects_path_not_in_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            (root / "other.slice").mkdir()
+            actuator = CgroupActuator(
+                CgroupActionConfig(enabled=True, root=root, allowed_paths=frozenset({"ace.slice"}))
+            )
+
+            result = actuator.apply("other.slice", cpu_weight=100)
+
+            self.assertFalse(result["ok"])
+            self.assertIn("allowed_paths", result["error"])
+            self.assertFalse((root / "other.slice" / "cpu.weight").exists())
+
+    def test_rejects_empty_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            actuator = CgroupActuator(CgroupActionConfig(enabled=True, root=root))
+
+            result = actuator.apply("ace.slice", cpu_weight=100)
+
+            self.assertFalse(result["ok"])
+            self.assertIn("allowed_paths", result["error"])
+
+    def test_missing_target_and_escape_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            actuator = CgroupActuator(
+                CgroupActionConfig(
+                    enabled=True,
+                    root=root,
+                    allowed_paths=frozenset({"ace.slice", "missing.slice"}),
+                )
+            )
+
+            missing = actuator.apply("missing.slice", cpu_weight=100)
+            escape = actuator.apply("../escape", cpu_weight=100)
+
+            self.assertFalse(missing["ok"])
+            self.assertIn("not found", missing["error"])
+            self.assertFalse(escape["ok"])
+            self.assertIn("path", escape["error"])
+
+    def test_rejects_invalid_control_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ace.slice").mkdir()
+            actuator = CgroupActuator(
+                CgroupActionConfig(enabled=True, root=root, allowed_paths=frozenset({"ace.slice"}))
+            )
+
+            for kwargs in (
+                {"cpu_weight": 0},
+                {"cpu_weight": 10001},
+                {"cpu_max": "100"},
+                {"cpu_max": "0 100000"},
+                {},
+            ):
+                with self.subTest(kwargs=kwargs):
+                    result = actuator.apply("ace.slice", **kwargs)
+                    self.assertFalse(result["ok"])
+                    self.assertFalse(result["applied"])
+            self.assertFalse((root / "ace.slice" / "cpu.weight").exists())
+            self.assertFalse((root / "ace.slice" / "cpu.max").exists())
+
+    def test_accepts_absolute_allowlisted_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "ace.slice"
+            target.mkdir()
+            (target / "cpu.weight").touch()
+            actuator = CgroupActuator(
+                CgroupActionConfig(
+                    enabled=True,
+                    root=root,
+                    allowed_paths=frozenset({str(target)}),
+                )
+            )
+
+            result = actuator.apply(str(target), cpu_weight=100)
+
+            self.assertTrue(result["ok"], result)
+            self.assertEqual((target / "cpu.weight").read_text(encoding="ascii"), "100")
+
+    def test_profile_wiring_defaults_to_disabled(self) -> None:
+        actuator = resource_control_from_profile({})
+        self.assertFalse(actuator.enabled)
+        self.assertEqual(actuator.apply("ace.slice", cpu_weight=100)["reason"], "disabled")
+
+        enabled = resource_control_from_profile(
+            {
+                "resource_control": {
+                    "enabled": True,
+                    "root": "/tmp/ace-cgroup",
+                    "allowed_paths": ["ace.slice"],
+                }
+            }
+        )
+        self.assertTrue(enabled.enabled)
+        self.assertEqual(enabled.config.allowed_paths, frozenset({"ace.slice"}))
 
 
 if __name__ == "__main__":

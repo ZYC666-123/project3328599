@@ -45,9 +45,15 @@ class VerificationResult:
     ok: bool
     reason: str
     checks: tuple[dict, ...]
+    score: float = 0.0
 
     def to_dict(self) -> dict:
-        return {"ok": self.ok, "reason": self.reason, "checks": list(self.checks)}
+        return {
+            "ok": self.ok,
+            "reason": self.reason,
+            "score": self.score,
+            "checks": list(self.checks),
+        }
 
 
 class Verifier:
@@ -89,6 +95,7 @@ class Verifier:
 
     def _evaluate(self, pending: PendingVerification) -> VerificationResult:
         checks: list[dict] = []
+        improvements: list[float] = []
         for metric in self._metrics(pending.to_class):
             baseline = float(getattr(pending.baseline, metric))
             observed = float(median(getattr(item, metric) for item in pending.samples))
@@ -98,12 +105,15 @@ class Verifier:
             else:
                 threshold = baseline * (1 - self.config.max_regression_pct / 100)
                 ok = observed >= threshold
+            improvement = self._improvement(metric, baseline, observed)
+            improvements.append(improvement)
             checks.append(
                 {
                     "metric": metric,
                     "baseline": round(baseline, 3),
                     "observed": round(observed, 3),
                     "threshold": round(threshold, 3),
+                    "improvement_pct": round(improvement * 100, 3),
                     "ok": ok,
                 }
             )
@@ -118,7 +128,29 @@ class Verifier:
                 f"observed={check['observed']} threshold={check['threshold']}"
                 for check in failed
             )
-        return VerificationResult(ok=ok, reason=reason, checks=tuple(checks))
+        return VerificationResult(
+            ok=ok,
+            reason=reason,
+            checks=tuple(checks),
+            score=self._score(improvements),
+        )
+
+    @staticmethod
+    def _improvement(metric: str, baseline: float, observed: float) -> float:
+        if metric == "runq_p99_us":
+            if baseline > 0:
+                return (baseline - observed) / baseline
+            return 0.0 if observed <= 0 else -1.0
+        if baseline > 0:
+            return (observed - baseline) / baseline
+        return 0.0 if observed <= 0 else 1.0
+
+    def _score(self, improvements: list[float]) -> float:
+        if not improvements:
+            return 0.0
+        scale = max(0.01, abs(self.config.max_regression_pct) / 100)
+        score = min(improvements) / scale
+        return round(max(-1.0, min(1.0, score)), 3)
 
     @staticmethod
     def _metrics(load_class: LoadClass) -> tuple[str, ...]:

@@ -8,7 +8,9 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from agent.models import Observation
 from agent.observer import JsonlObserver
 
 
@@ -70,6 +72,43 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
             self.assertIsNotNone(result)
             self.assertEqual(result.ts, 4000)
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["kind"], "jsonl")
+            self.assertEqual(diagnostics["invalid_records"], 0)
+            self.assertEqual(diagnostics["skipped_records"], 5)
+
+    def test_backlog_and_newer_bad_lines_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(b"".join(line(ts) for ts in range(1, 4)) + b"bad\n")
+            observer = JsonlObserver(path)
+
+            result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 3)
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["invalid_records"], 1)
+            self.assertEqual(diagnostics["skipped_records"], 2)
+
+    def test_rotation_and_truncation_are_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(line(2000))
+            observer = JsonlObserver(path)
+            observer.next_observation()
+
+            rotated = Path(tmp) / "observations.jsonl.1"
+            os.replace(path, rotated)
+            path.write_bytes(line(3000))
+            observer.next_observation()
+
+            path.write_bytes(line(7))
+            observer.next_observation()
+
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["rotations"], 1)
+            self.assertEqual(diagnostics["truncations"], 1)
 
     def test_rotation_resets_offset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,6 +135,59 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
             self.assertIsNotNone(result)
             self.assertEqual(result.ts, 4000)
+
+
+class TestJsonlObserverBackpressure(unittest.TestCase):
+    def test_directory_path_is_not_fatal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            observer = JsonlObserver(Path(tmp))
+            self.assertIsNone(observer.next_observation())
+
+    def test_oversized_partial_line_is_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(b"x" * (JsonlObserver.MAX_PARTIAL_BYTES + 1024))
+            observer = JsonlObserver(path)
+
+            self.assertIsNone(observer.next_observation())
+            self.assertLessEqual(len(observer._buffer), JsonlObserver.MAX_PARTIAL_BYTES)
+
+            with open(path, "ab") as handle:
+                handle.write(b"\n" + line(5000))
+            result = observer.next_observation()
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 5000)
+
+    def test_backlog_only_decodes_latest_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(b"".join(line(ts) for ts in range(1, 501)))
+            observer = JsonlObserver(path)
+            decoded: list[int] = []
+            real_from_dict = Observation.from_dict
+
+            class CountingObservation:
+                @classmethod
+                def from_dict(cls, data: dict) -> Observation:
+                    decoded.append(data["ts"])
+                    return real_from_dict(data)
+
+            with mock.patch("agent.observer.Observation", CountingObservation):
+                result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 500)
+            self.assertEqual(decoded, [500])
+
+    def test_large_backlog_reads_only_the_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(b"".join(line(ts) for ts in range(1, 101)))
+            observer = JsonlObserver(path)
+            with mock.patch.object(JsonlObserver, "MAX_READ_BYTES", 200):
+                result = observer.next_observation()
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 100)
 
 
 if __name__ == "__main__":

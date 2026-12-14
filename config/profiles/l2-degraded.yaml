@@ -33,5 +33,13 @@ degradation:
   cpu_weight: 100
   cpu_max: "50000 100000"
 
+# 显式 cgroup 动作（act.cgroup / apply_cgroup_* 技能）。默认关闭；
+# 即使打开，也只允许写 allowed_paths 中已存在的 cgroup，不创建/迁移。
+resource_control:
+  enabled: false
+  root: /sys/fs/cgroup
+  allowed_paths:
+    - ace.slice
+
 paths:
   decisions: results/decisions-l2.jsonl

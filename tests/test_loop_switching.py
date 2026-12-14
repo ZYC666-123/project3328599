@@ -82,6 +82,9 @@ class TestSwitchWindowDiscard(unittest.TestCase):
             stats = loop.run(steps=4, interval_s=0)
 
             self.assertEqual(stats.windows, 4)
+            self.assertEqual(stats.observed_windows, 4)
+            self.assertEqual(stats.switching_windows, 2)
+            self.assertEqual(stats.degraded_windows, 0)
             self.assertEqual(router.seen_ts, [1_700_000_001_000, 1_700_000_003_000])
             self.assertEqual(backend.applies, ["scx_rusty", "scx_rusty"])
             self.assertEqual(stats.decisions, 2)

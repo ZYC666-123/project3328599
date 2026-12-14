@@ -16,8 +16,9 @@ from agent.cli import (
     _restore_reload_handler,
 )
 from agent.decisions import DecisionLog, read_decisions
+from agent.learning import LearningConfig
 from agent.loop import AgentLoop
-from agent.models import ApplyResult, Observation, Status
+from agent.models import ApplyResult, Observation, PolicyInfo, Status
 from agent.router import LoadClass, Router, RouterConfig
 from agent.verification import VerificationConfig
 
@@ -57,6 +58,17 @@ class RecordingBackend:
 
     def unload(self) -> None:
         self.ops = None
+
+
+class RotatingBackend(RecordingBackend):
+    """Backend whose advertised policy set can change between reloads."""
+
+    def __init__(self, names: list[str]):
+        super().__init__()
+        self.names = list(names)
+
+    def list_policies(self) -> list[PolicyInfo]:
+        return [PolicyInfo(name) for name in self.names]
 
 
 def idle(ts: int) -> Observation:
@@ -114,6 +126,63 @@ class TestRuntimeReload(unittest.TestCase):
             self.assertEqual(loop.verifier.config.max_regression_pct, 25.0)
             decisions = list(read_decisions(loop.log.path))
             self.assertEqual([record["policy_to"] for record in decisions], ["scx_simple", "scx_ace"])
+
+    def test_reload_refreshes_learning_candidate_whitelist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_map = {
+                name: "scx_simple"
+                for name in ("idle", "latency", "throughput", "mixed")
+            }
+            learning = LearningConfig(
+                enabled=True,
+                candidates={"latency": ("scx_simple", "scx_ace")},
+            )
+            router = Router(
+                RouterConfig(
+                    min_dwell_ms=0,
+                    confirm_windows=1,
+                    policy_map=policy_map,
+                    learning=learning,
+                )
+            )
+            router.validate_policies({"scx_simple"})
+            probe = latency(3000)
+            context = router.learning.context_key("latency", probe)
+            router.record_reward(LoadClass.LATENCY, "scx_simple", -1.0, context=context)
+            router.record_reward(LoadClass.LATENCY, "scx_ace", 1.0, context=context)
+
+            backend = RotatingBackend(["scx_simple"])
+            fresh_learning = LearningConfig(
+                enabled=True,
+                candidates={"latency": ("scx_simple", "scx_ace")},
+            )
+            loop = AgentLoop(
+                backend=backend,
+                observer=HookObserver([], lambda: None, at=0),
+                router=router,
+                log=DecisionLog(Path(tmp) / "decisions.jsonl"),
+                interval_ms=0,
+                echo=False,
+                verification=VerificationConfig(),
+                reload_loader=lambda: (
+                    RouterConfig(
+                        min_dwell_ms=0,
+                        confirm_windows=1,
+                        policy_map=policy_map,
+                        learning=fresh_learning,
+                    ),
+                    VerificationConfig(),
+                ),
+            )
+
+            backend.names.append("scx_ace")
+            loop._reload_requested = True
+            loop._maybe_reload()
+
+            decision = router.decide(probe)
+            self.assertIsNotNone(decision)
+            self.assertEqual(decision.policy, "scx_ace")
+            self.assertEqual(decision.policy_source, "learning")
 
     def test_bad_reload_keeps_running_with_old_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

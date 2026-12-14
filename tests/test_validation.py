@@ -173,6 +173,28 @@ class TestDecisionValidation(unittest.TestCase):
     def test_valid_router_decision(self) -> None:
         self.assertEqual(validate_decision_dict(router_decision()), [])
 
+    def test_valid_v03_learning_and_noop_fields(self) -> None:
+        data = router_decision(
+            apply={"ok": True, "noop": True, "switch_ms": 0},
+            policy_source="learning",
+            learning_context="throughput/u9/n2/p3",
+        )
+        self.assertEqual(validate_decision_dict(data), [])
+
+    def test_v03_learning_and_noop_field_types(self) -> None:
+        data = router_decision(
+            apply={"ok": True, "noop": "no", "switch_ms": 0},
+            policy_source="bandit",
+            learning_context=3,
+        )
+        errors = validate_decision_dict(data)
+        self.assertIn("apply.noop must be a boolean", errors)
+        self.assertIn(
+            "policy_source must be one of ['learning', 'rule']",
+            errors,
+        )
+        self.assertIn("learning_context must be null or a string", errors)
+
     def test_router_requires_policy_and_apply(self) -> None:
         errors = validate_decision_dict(router_decision(policy_to=None, apply=None))
         self.assertIn("router record must set policy_to", errors)
@@ -180,6 +202,17 @@ class TestDecisionValidation(unittest.TestCase):
 
     def test_valid_rollback_decision(self) -> None:
         self.assertEqual(validate_decision_dict(rollback_decision()), [])
+
+    def test_verification_score_is_optional_and_bounded(self) -> None:
+        data = rollback_decision()
+        data["verification"]["score"] = 0.32
+        self.assertEqual(validate_decision_dict(data), [])
+
+        data["verification"]["score"] = 1.2
+        self.assertIn(
+            "verification.score must be a number in [-1, 1]",
+            validate_decision_dict(data),
+        )
 
     def test_rollback_requires_verification(self) -> None:
         data = rollback_decision()
@@ -206,6 +239,19 @@ class TestDecisionValidation(unittest.TestCase):
             "fallback record must set degradation",
             validate_decision_dict(data),
         )
+
+    def test_degradation_write_fields(self) -> None:
+        data = fallback_decision(
+            degradation={
+                "ok": True,
+                "applied": True,
+                "path": 7,
+                "writes": {"cpu.weight": 100, "cpu.max": "50000 100000"},
+            }
+        )
+        errors = validate_decision_dict(data)
+        self.assertIn("degradation.path must be a string", errors)
+        self.assertIn("degradation.writes.cpu.weight must be a string", errors)
 
     def test_features_must_be_complete_and_match_ts(self) -> None:
         data = router_decision()

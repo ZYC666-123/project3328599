@@ -1,7 +1,10 @@
 # 联调接口契约（INTERFACE）
 
-版本：v0.2 · 2026-12-10 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
-（新增 `rollback` trigger 与运行摘要 `rollbacks` 字段，向后兼容）。
+版本：v0.5 · 2026-12-14 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
+（新增 `rollback` trigger 与运行摘要 `rollbacks` 字段）；v0.3 明确同策略 no-op 不计入
+成功切换，并新增可选的 `noops` / `learning_updates` 摘要字段；v0.4 为 `verification`
+增加可选 `score`，并支持 `learning.reward_mode=binary|graded`；v0.5 将运行摘要升为
+schema `0.2`，新增 `data_quality` 数据可信度块。均为向后兼容增量。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
 
@@ -140,15 +143,24 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
  "load_class_from": "latency", "load_class_to": "throughput",
  "policy_from": "scx_lavd", "policy_to": "scx_rusty", "reason": "util=0.91 nr_running=6.3",
  "confidence": 0.87, "confirm_windows": 2, "dwell_ms": 3200,
- "apply": {"ok": true, "switch_ms": 312}, "fallback": false,
+ "apply": {"ok": true, "noop": false, "switch_ms": 312}, "fallback": false,
  "degraded": false, "features": {"ts": 1796000005123, "window_ms": 1000,
  "util": 0.91, "nr_running": 6.3, "runq_p99_us": 700,
  "wakeup_rate": 1400, "ctx_switch_rate": 10500, "psi_cpu_some": 0.61, "psi_io_some": 0.04}}
 ```
 
 `trigger` ∈ `router | fallback | degraded | manual | rollback`。回放只依赖本文件 + 路由配置，
-不需要内核与观测数据，因此答辩时可离线重演每一次决策。`rollback` 只由切换后的
-性能验效产生，回放时跳过（它不是路由配置重演的结果）。
+不需要内核与观测数据，因此答辩时可离线重演每一次决策。回放同时比较 `policy_to` 和
+`load_class_to`：前者证明策略选择可复现，后者证明负载分类可复现。`agentctl replay --compare class`
+只按分类结果决定退出码，适合 `policy_source=learning` 的日志；学习策略选择仍受 bandit
+状态影响，策略回放需固定学习状态文件。`rollback` 只由切换后的性能验效产生，回放时跳过
+（它不是路由配置重演的结果）。
+
+`apply.noop=true` 表示目标策略已经是当前策略，backend 幂等返回成功但**没有发生切换**；
+这类记录仍会写入决策日志，但只计入 `decisions` 和 `noops`，不计入 `applied`。
+`policy_source=learning` 的记录由可选上下文 bandit 选出；默认 `learning.enabled=false`，
+此时仍按 `policy_map` 规则选择。学习记录用 `--compare class` 可确定性校验分类，策略差异
+单独列在回放结果的 `mismatches` 中。
 
 `trigger=rollback` 记录切换后验效失败并恢复上一策略；`policy_to` 在切换前是
 `disabled/EEVDF` 时为 `null`：
@@ -162,12 +174,23 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
  "apply": {"ok": true, "switch_ms": 120, "error": null},
  "fallback": false, "degraded": false,
  "verification": {"ok": false, "reason": "runq_p99_us regressed",
+   "score": -1.0,
    "checks": [{"metric": "runq_p99_us", "baseline": 3000,
-     "observed": 5000, "threshold": 3450, "ok": false}]},
+     "observed": 5000, "threshold": 3450,
+     "improvement_pct": -66.667, "ok": false}]},
  "features": {"ts": 1796000009123, "window_ms": 1000, "util": 0.55,
  "nr_running": 2.4, "runq_p99_us": 5000, "wakeup_rate": 1100,
  "ctx_switch_rate": 9000, "psi_cpu_some": 0.22, "psi_io_some": 0.03}}
 ```
+
+`verification.score` 是 v0.4 可选字段，范围 `[-1, 1]`：按
+`max_regression_pct` 归一化，取所有检查项中最差的 improvement。`+1` 表示达到或超过
+阈值幅度的改善，`0` 表示持平，`-1` 表示达到阈值幅度的退化。`checks[].improvement_pct`
+是同一归一化前的百分比，便于报告解释。旧日志缺这两个字段仍可通过校验。
+
+`learning.reward_mode` 默认 `binary`（通过 +1 / 失败 -1，保持旧行为可复现）；
+设为 `graded` 时，验效通过/失败都用 `verification.score` 作为奖励，apply 失败仍为 -1。
+该配置只在 B 侧生效，不改变 A 的 wire 协议。
 
 `trigger=fallback|degraded` 的记录额外带降级执行结果：
 
@@ -197,6 +220,12 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 - 本契约 `v0.1`：2026-11-30 由 B 起草，A 在 24 h 内确认或改。
 - `v0.2`：2026-12-10 增加 `rollback` trigger、`verification` 字段和摘要 `rollbacks`；
   都是增量字段，A 的 policy_service 无需改动。
+- `v0.3`：2026-12-14 增加 `apply.noop`、摘要 `noops` / `learning_updates`，并明确
+  `applied` 只统计真实切换；A 的 wire 协议无需改动。
+- `v0.4`：2026-12-14 增加可选 `verification.score` / `checks[].improvement_pct` 和
+  `learning.reward_mode`；只影响 B 侧决策日志与学习奖励，A 的 wire 协议无需改动。
+- `v0.5`：2026-12-14 运行摘要升为 schema `0.2`，新增 `data_quality` 与观测源诊断；
+  旧 schema `0.1` 字段全部保留，A 的 wire 协议无需改动。
 - 每周最多冻结一次版本号（v0.2、v0.3…），变更走 PR，向后兼容一个版本。
 - 任一方改字段必须同步改 `tests/contract/`；契约测试不绿，A 的 loader 不算“做完”。
 
@@ -233,7 +262,9 @@ python3 -m agent.cli validate decisions results/decisions.jsonl
 
 退出码 `0` 表示通过，`1` 表示格式错误，`2` 表示文件/参数错误。加 `--json` 输出
 `{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
-原因，不修改输入文件。
+原因，不修改输入文件。v0.3 的 `apply.noop`、`policy_source`、`learning_context`
+以及降级结果的 `path` / `writes` 也纳入类型校验；v0.4 的 `verification.score`
+额外校验为 `[-1, 1]` 数值；旧版记录缺少这些可选字段仍可通过。
 
 ### 6.2 自适应运行摘要（C 用）
 
@@ -253,25 +284,85 @@ python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
 `agent-summary.json` 是 B 侧唯一承诺给评测消费的机器可读运行摘要：
 
 ```json
-{"schema_version": "0.1", "profile": "config/profiles/l3.yaml",
+{"schema_version": "0.2", "profile": "config/profiles/l3.yaml",
  "backend": "unix", "observer": "jsonl",
  "decisions_log": "results/run-01/decisions.jsonl",
  "started_ts": 1796000000123, "finished_ts": 1796000070123, "duration_ms": 70000,
  "windows": 70, "decisions": 8, "applied": 8, "failed": 0,
- "rollbacks": 0, "degraded": false}
+ "rollbacks": 0, "noops": 0, "learning_updates": 0, "degraded": false,
+ "data_quality": {
+   "verdict": "warn", "reportable": true,
+   "reasons": ["1 invalid observation records"],
+   "requested_windows": 70, "attempted_windows": 70,
+   "observed_windows": 70, "usable_windows": 68,
+   "coverage_ratio": 1.0, "usable_ratio": 0.9714,
+   "empty_windows": 0, "observation_errors": 0, "status_errors": 0,
+   "switching_windows": 2, "degraded_windows": 0,
+   "first_ts": 1796000001000, "last_ts": 1796000069000,
+   "observation_span_ms": 68000, "timestamp_coverage_ratio": 1.0,
+   "ts_regressions": 0, "duplicate_ts": 0, "ts_gaps": 0, "max_gap_ms": 0,
+   "source": {"kind": "jsonl", "missing_polls": 0, "read_errors": 0,
+              "rotations": 0, "truncations": 0, "backlog_reads_limited": 0,
+              "oversized_partials_dropped": 0,
+              "invalid_records": 1, "skipped_records": 0}
+ }}
 ```
 
 - `started_ts` / `finished_ts`：真实时间 epoch 毫秒，用于和 workload 时间轴对齐；
 - `duration_ms`：Agent 进程内单调时钟耗时，不受系统时间调整影响；
-- `windows`：实际处理窗口数，可能因 `--steps` 达到或观测源结束而少于请求值；
-- `decisions` / `applied` / `failed`：路由决策数、成功切换数、失败数；
+- `windows`：循环尝试次数，包含空读/读失败/切换丢弃窗口；`--steps N` 时恒为 `N`；
+- `decisions` / `applied` / `failed`：路由决策数、成功**实际切换**数、失败数；
+  同策略幂等 apply 不计入 `applied`，只计入 `noops`；
 - `rollbacks`：切换后验效失败并自动恢复上一策略的次数；大于 0 时需在报告中说明，
   但不单独判本轮无效；
+- `noops`：目标策略已经生效、backend 幂等返回成功的次数；默认 `0`；
+- `learning_updates`：学习路由写入 bandit 的奖励次数；`learning.enabled=false` 时为 `0`；
 - `degraded`：本次运行是否进入降级模式（含 watchdog fallback 或内核不支持）；
 - `backend` / `observer`：profile 中的配置类型；有 `--backend` 覆盖时记录覆盖值。
 
-C 侧判断运行是否可入报告：`degraded=false` 且 `failed=0`，同时决策日志
-`validate decisions` 退出码为 `0`。任何一项不满足都标记该轮无效，不得静默丢样本。
+`data_quality` 的窗口口径：
+
+- `requested_windows`：`--steps` 请求值；未传时为 `null`；
+- `attempted_windows`：循环实际尝试次数，与顶层 `windows` 相同；
+- `observed_windows`：成功从观测源拿到观测的窗口数；
+- `usable_windows`：`observed_windows - switching_windows - degraded_windows`，
+  即没有被启用/关闭切换窗口或降级模式丢弃的可用窗口；
+- `coverage_ratio` / `usable_ratio`：分别用 `observed` / `usable` 除以 `requested`
+  （未传 `--steps` 时除以 `attempted`）；分母为 0 时为 `null`；
+- `timestamp_coverage_ratio`：按首末观测时间与 `window_ms` 推算应有窗口数，
+  再用实际观测数相除并截断到 `1.0`，用于发现“轮询次数够但时间轴中间缺数据”；
+- `first_ts` / `last_ts` / `observation_span_ms`：观测时间戳范围，不是进程起止时间；
+- `empty_windows`：观测源无新数据的窗口数；
+- `observation_errors` / `status_errors`：观测读取异常、backend `status()` 异常次数；
+- `switching_windows` / `degraded_windows`：因 `enabling/disabling` 或降级态被丢弃的
+  观测窗口数；
+- `ts_regressions` / `duplicate_ts` / `ts_gaps` / `max_gap_ms`：时间戳倒退、重复、
+  超过 `1.5 × window_ms` 的间隔及最大间隔。
+
+`source` 是观测源自身的诊断；`SimulatedObserver` 时为 `null`。JSONL 字段含义：
+
+- `missing_polls`：文件不存在的轮询次数；
+- `read_errors`：`OSError` 等读取异常次数；
+- `rotations` / `truncations`：检测到文件 inode 变化、长度回退的次数（信息项）；
+- `backlog_reads_limited`：积压超过 `MAX_READ_BYTES`、只读尾部而跳过更早数据的次数；
+- `oversized_partials_dropped`：无换行超长残片被丢弃次数；
+- `invalid_records`：为寻找最新合法行而检查到的坏记录数；
+- `skipped_records`：同一读取区段内因“只返回最新行”而未消费的历史记录数。
+
+判定规则（B 侧固定实现，C 侧直接消费，不自行改阈值）：
+
+- `invalid`：`observed_windows=0`，或 `usable_windows=0`，或
+  `coverage_ratio` / `usable_ratio` / `timestamp_coverage_ratio` 任一 `< 0.80`；
+- `warn`：未达到 `invalid`，但存在任一 `< 0.95` 的覆盖率，或空读、观测/状态异常、
+  时间戳倒退/重复/缺口、坏记录、积压跳过、观察源读取异常、源文件缺失、
+  读取被大小限制、超长残片被丢弃；
+- `ok`：以上都不满足；
+- `reportable`：`verdict != "invalid"` 且 `degraded=false` 且 `failed=0`。
+  `warn` 仍可入报告，但必须在报告中列出 `reasons`；`invalid` 不得入报告。
+
+C 侧判断运行是否可入报告：`data_quality.reportable=true`，同时决策日志
+`validate decisions` 退出码为 `0`。schema `0.1` 的旧摘要没有 `data_quality`，
+不得按新规则判定为完整；需要补跑或人工核对，不能静默当作合格样本。
 
 ## 7. 联调节奏
 

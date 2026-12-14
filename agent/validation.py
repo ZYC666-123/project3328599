@@ -38,6 +38,7 @@ _DECISION_FIELDS = (
 
 _LOAD_CLASSES = {"idle", "latency", "throughput", "mixed"}
 _TRIGGERS = {"router", "fallback", "degraded", "manual", "rollback"}
+_POLICY_SOURCES = {"rule", "learning"}
 
 
 def _is_int(value: Any) -> bool:
@@ -125,6 +126,8 @@ def _validate_apply(apply: Any) -> list[str]:
     errors: list[str] = []
     if "ok" not in apply or not isinstance(apply["ok"], bool):
         errors.append("apply.ok must be a boolean")
+    if "noop" in apply and not isinstance(apply["noop"], bool):
+        errors.append("apply.noop must be a boolean")
     if "switch_ms" in apply and apply["switch_ms"] is not None:
         switch_ms = apply["switch_ms"]
         if not _is_int(switch_ms) or switch_ms < 0:
@@ -153,6 +156,16 @@ def _validate_degradation(degradation: Any) -> list[str]:
         errors.append("degradation.reason must be a string")
     if "error" in degradation and not isinstance(degradation["error"], str):
         errors.append("degradation.error must be a string")
+    if "path" in degradation and not isinstance(degradation["path"], str):
+        errors.append("degradation.path must be a string")
+    if "writes" in degradation:
+        writes = degradation["writes"]
+        if not isinstance(writes, dict):
+            errors.append("degradation.writes must be an object")
+        else:
+            for name, value in writes.items():
+                if not isinstance(value, str):
+                    errors.append(f"degradation.writes.{name} must be a string")
     return errors
 
 
@@ -164,6 +177,10 @@ def _validate_verification(verification: Any) -> list[str]:
         errors.append("verification.ok must be a boolean")
     if "reason" in verification and not isinstance(verification["reason"], str):
         errors.append("verification.reason must be a string")
+    if "score" in verification:
+        score = verification["score"]
+        if not _is_number(score) or not -1.0 <= float(score) <= 1.0:
+            errors.append("verification.score must be a number in [-1, 1]")
     checks = verification.get("checks")
     if not isinstance(checks, list) or not checks:
         errors.append("verification.checks must be a non-empty array")
@@ -216,6 +233,13 @@ def validate_decision_dict(data: Any) -> list[str]:
 
     if "reason" in data and not isinstance(data["reason"], str):
         errors.append("reason must be a string")
+
+    if "policy_source" in data and data["policy_source"] not in _POLICY_SOURCES:
+        errors.append(f"policy_source must be one of {sorted(_POLICY_SOURCES)}")
+
+    if "learning_context" in data and data["learning_context"] is not None:
+        if not isinstance(data["learning_context"], str):
+            errors.append("learning_context must be null or a string")
 
     if "confidence" in data and data["confidence"] is not None:
         confidence = data["confidence"]
