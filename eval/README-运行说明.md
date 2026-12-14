@@ -1,6 +1,6 @@
 # 评测线执行说明（L2-bare 主数据）
 
-版本：2026-12-11。依据 `docs/methodology.md` v0.2、`docs/interface.md` v0.2 与 Issue #12。任何未执行的步骤均标记 BLOCKED，不得用模拟结果代替实测。
+版本：2026-12-14。依据 `docs/methodology.md` v0.3、`docs/interface.md` v0.5 与 Issue #12。任何未执行的步骤均标记 BLOCKED，不得用模拟结果代替实测。
 
 ## 0. 环境边界
 
@@ -121,10 +121,18 @@ for idx in range(N):
     for k in range(120):
         parts.append('  t += g%d_%d(t);' % (idx, k))
     parts.append('  printf("%f\\n", t); return 0; }')
-    open('unit_%03d.c' % idx, 'w').write('\\n'.join(parts) + '\\n')
+    open('unit_%03d.c' % idx, 'w').write('\n'.join(parts) + '\n')
 objs = ' '.join('unit_%03d.o' % i for i in range(N))
-makefile = ('CC ?= gcc\\nCFLAGS ?= -O0\\nOBJS = ' + objs +
-            '\\n\\nall: $(OBJS)\\n\\n%.o: %.c\\n\\t$(CC) $(CFLAGS) -c $< -o $@\\n')
+makefile = (
+    'CC ?= gcc\n'
+    'CFLAGS ?= -O0\n'
+    'OBJS = ' + objs + '\n\n'
+    'all: $(OBJS)\n\n'
+    '%.o: %.c\n'
+    '\t$(CC) $(CFLAGS) -c $< -o $@\n\n'
+    'clean:\n'
+    '\trm -f $(OBJS)\n'
+)
 open('Makefile', 'w').write(makefile)
 PY
 make -j"$(nproc)"
