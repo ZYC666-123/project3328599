@@ -5,10 +5,12 @@ on:
   push:
     paths:
       - "kernel/policy_service/**"
+      - "kernel/scx/**"
       - ".github/workflows/kernel-d7.yml"
   pull_request:
     paths:
       - "kernel/policy_service/**"
+      - "kernel/scx/**"
       - ".github/workflows/kernel-d7.yml"
 
 jobs:
@@ -23,3 +25,5 @@ jobs:
         run: python -m compileall -q kernel/policy_service
       - name: D7 fake-sysfs tests (no privileged kernel operations)
         run: python -m unittest discover -s kernel/policy_service/tests -v
+      - name: SCX build helper shell syntax
+        run: bash -n kernel/scx/build-scx-v1.0.10.sh

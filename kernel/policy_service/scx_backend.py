@@ -178,6 +178,13 @@ class ScxBackend:
         except ProcessLookupError:
             return
 
+        # SIGTERM may finish the child while terminate() itself consumes the
+        # remaining stop budget. Check before escalating: an already-exited
+        # process must never receive SIGKILL merely because the 50 ms budget
+        # expired during terminate().
+        if proc.poll() is not None:
+            return
+
         remaining = max(0.0, deadline - time.monotonic())
         graceful_wait = remaining * 0.5
         if graceful_wait > 0:

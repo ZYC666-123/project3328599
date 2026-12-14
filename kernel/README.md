@@ -4,6 +4,8 @@
 
 ## 交付物
 
+- `kernel/scx/`：固定上游 scx v1.0.10 的 `scx_simple` / `scx_rusty` 裸机构建辅助脚本；构建产物和 SHA256 manifest 保留在仓库外。脚本尚待 C 的 L2-bare 6.12.119 机器实际执行，未执行前不能标记为构建验收通过。
+
 1. `kernel/observer/`：eBPF（libbpf 或 aya，不用 bcc）采集 `sched_switch` / `sched_wakeup`，
    计算 runnable latency 分位、PSI、cgroup 用量，输出 1 Hz JSONL，schema 见
    `docs/interface.md` §2，默认落盘 `/var/lib/ace/observations.jsonl`。
