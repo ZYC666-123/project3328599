@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 import time
 from dataclasses import asdict
@@ -20,7 +21,9 @@ from .profile import (
     interval_ms,
     load_profile,
     observer_from_profile,
+    router_config_from_profile,
     router_from_profile,
+    verification_from_profile,
 )
 from .skills import SkillError, find_skill, load_skills, run_skill
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
@@ -96,10 +99,41 @@ def _print_json(data) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
 
 
+def _install_reload_handler(loop: AgentLoop):
+    """Turn SIGHUP into a reload request; returns the previous handler."""
+    if not hasattr(signal, "SIGHUP"):
+        return None
+    try:
+        previous = signal.getsignal(signal.SIGHUP)
+        signal.signal(signal.SIGHUP, lambda _signum, _frame: loop.request_reload())
+    except (ValueError, OSError):
+        return None
+    return previous
+
+
+def _restore_reload_handler(previous) -> None:
+    if previous is None:
+        return
+    try:
+        signal.signal(signal.SIGHUP, previous)
+    except (ValueError, OSError):
+        pass
+
+
+def _load_reload_settings(profile_path: str):
+    """Re-read the profile and return the settings the loop can swap in-place."""
+    fresh = load_profile(profile_path)
+    return router_config_from_profile(fresh), verification_from_profile(fresh)
+
+
 def _cmd_run(args) -> int:
     profile = load_profile(args.profile)
     backend = backend_from_spec(args.backend) if args.backend else backend_from_profile(profile)
     log_path = decisions_path(profile, args.log)
+
+    def reload_settings():
+        return _load_reload_settings(args.profile)
+
     loop = AgentLoop(
         backend=backend,
         observer=observer_from_profile(profile),
@@ -108,10 +142,16 @@ def _cmd_run(args) -> int:
         interval_ms=interval_ms(profile),
         echo=not args.quiet,
         degradation=degradation_from_profile(profile),
+        verification=verification_from_profile(profile),
+        reload_loader=reload_settings,
     )
     started_ts = time.time_ns() // 1_000_000
     started_mono = time.monotonic()
-    stats = loop.run(steps=args.steps, interval_s=args.interval)
+    previous_handler = _install_reload_handler(loop)
+    try:
+        stats = loop.run(steps=args.steps, interval_s=args.interval)
+    finally:
+        _restore_reload_handler(previous_handler)
     finished_ts = time.time_ns() // 1_000_000
     duration_ms = int((time.monotonic() - started_mono) * 1000)
 
@@ -131,6 +171,7 @@ def _cmd_run(args) -> int:
             "decisions": stats.decisions,
             "applied": stats.applied,
             "failed": stats.failed,
+            "rollbacks": stats.rollbacks,
             "degraded": stats.degraded,
         }
         summary_path = Path(args.summary_json)
@@ -146,7 +187,8 @@ def _cmd_run(args) -> int:
 
     print(
         f"[ace] windows={stats.windows} decisions={stats.decisions} "
-        f"applied={stats.applied} failed={stats.failed} degraded={stats.degraded}"
+        f"applied={stats.applied} failed={stats.failed} "
+        f"rollbacks={stats.rollbacks} degraded={stats.degraded}"
     )
     return 0
 

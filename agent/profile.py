@@ -16,6 +16,7 @@ from .cgroup import (
 )
 from .observer import JsonlObserver, Observer, SimulatedObserver
 from .router import Router, RouterConfig
+from .verification import VerificationConfig
 
 
 def load_profile(path: str | Path) -> dict:
@@ -53,8 +54,12 @@ def observer_from_profile(profile: dict) -> Observer:
     raise ValueError(f"unknown observer kind: {kind}")
 
 
+def router_config_from_profile(profile: dict) -> RouterConfig:
+    return RouterConfig.from_dict(profile.get("router"))
+
+
 def router_from_profile(profile: dict) -> Router:
-    return Router(RouterConfig.from_dict(profile.get("router")))
+    return Router(router_config_from_profile(profile))
 
 
 def degradation_from_profile(profile: dict) -> DegradationController:
@@ -62,6 +67,10 @@ def degradation_from_profile(profile: dict) -> DegradationController:
     if not config.enabled:
         return NoopDegradation()
     return CgroupDegradation(config)
+
+
+def verification_from_profile(profile: dict) -> VerificationConfig:
+    return VerificationConfig.from_dict(profile.get("verification"))
 
 
 def decisions_path(profile: dict, override: str | None = None) -> Path:

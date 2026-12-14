@@ -36,5 +36,12 @@ router:
     mixed: scx_bpfland
     idle: scx_simple
 
+# 切换后劣化保护；默认关闭，避免无真实负载时误回滚。
+verification:
+  enabled: false
+  warmup_windows: 1
+  sample_windows: 3
+  max_regression_pct: 15
+
 paths:
   decisions: results/decisions.jsonl

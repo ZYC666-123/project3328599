@@ -52,6 +52,7 @@ class TestRunSummary(unittest.TestCase):
             self.assertEqual(data["decisions"], 5)
             self.assertEqual(data["applied"], 5)
             self.assertEqual(data["failed"], 0)
+            self.assertEqual(data["rollbacks"], 0)
             self.assertFalse(data["degraded"])
             self.assertLessEqual(data["started_ts"], data["finished_ts"])
             self.assertGreaterEqual(data["duration_ms"], 0)

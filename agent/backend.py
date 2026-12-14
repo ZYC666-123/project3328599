@@ -85,6 +85,8 @@ class MockBackend:
         key = _params_key(params)
         if self._state == "enabled" and self._ops == policy and key == self._key:
             return ApplyResult.success(policy, 0)
+        if self._state in ("enabling", "disabling"):
+            return ApplyResult.failure(ErrorCode.BUSY, "policy service is switching")
         delay = self._switch_ms if self._switch_ms is not None else info.switch_cost_ms
         self._state = "enabling"
         self._fallback = False
@@ -125,8 +127,12 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 
     def connect(self) -> None:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._unix_path)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self._unix_path)
+        except OSError:
+            sock.close()
+            raise
         self.sock = sock
 
 

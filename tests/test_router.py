@@ -89,6 +89,30 @@ class TestDecisionRules(unittest.TestCase):
         self.assertLessEqual(decision.confidence, 1.0)
 
 
+    def test_reload_discards_pending_confirmation(self) -> None:
+        self.assertIsNone(self.router.decide(obs(1000, util=0.95, nr=8, p99=900)))
+        config = RouterConfig.from_dict({"confirm_windows": 2})
+        self.router.reload_config(config)
+        self.assertIsNone(self.router.decide(obs(2000, util=0.95, nr=8, p99=900)))
+        decision = self.router.decide(obs(3000, util=0.95, nr=8, p99=900))
+        self.assertIsNotNone(decision)
+
+    def test_reload_keeps_current_class_and_new_mapping(self) -> None:
+        self.router.decide(obs(1000, util=0.05, nr=1, p99=300))
+        first = self.router.decide(obs(2000, util=0.05, nr=1, p99=300))
+        self.assertEqual(first.load_class, LoadClass.IDLE)
+
+        self.router.reload_config(
+            RouterConfig.from_dict({"min_dwell_ms": 500, "policy_map": {"latency": "scx_ace"}})
+        )
+        self.assertIs(self.router.current, LoadClass.IDLE)
+        latency = lambda ts: obs(ts, util=0.4, nr=2, p99=4000)  # noqa: E731
+        self.assertIsNone(self.router.decide(latency(2500)))
+        decision = self.router.decide(latency(3000))
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.policy, "scx_ace")
+
+
 class TestConfig(unittest.TestCase):
     def test_from_dict_merges_defaults(self) -> None:
         config = RouterConfig.from_dict(

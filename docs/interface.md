@@ -1,6 +1,7 @@
 # 联调接口契约（INTERFACE）
 
-版本：v0.1 · 2026-11-30 · 草案由 Agent 侧（B）起草，内核侧（A）评审确认后冻结。
+版本：v0.2 · 2026-12-10 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
+（新增 `rollback` trigger 与运行摘要 `rollbacks` 字段，向后兼容）。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
 
@@ -145,8 +146,28 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
  "wakeup_rate": 1400, "ctx_switch_rate": 10500, "psi_cpu_some": 0.61, "psi_io_some": 0.04}}
 ```
 
-`trigger` ∈ `router | fallback | degraded | manual`。回放只依赖本文件 + 路由配置，
-不需要内核与观测数据，因此答辩时可离线重演每一次决策。
+`trigger` ∈ `router | fallback | degraded | manual | rollback`。回放只依赖本文件 + 路由配置，
+不需要内核与观测数据，因此答辩时可离线重演每一次决策。`rollback` 只由切换后的
+性能验效产生，回放时跳过（它不是路由配置重演的结果）。
+
+`trigger=rollback` 记录切换后验效失败并恢复上一策略；`policy_to` 在切换前是
+`disabled/EEVDF` 时为 `null`：
+
+```json
+{"ts": 1796000009123, "trigger": "rollback",
+ "load_class_from": "latency", "load_class_to": "mixed",
+ "policy_from": "scx_lavd", "policy_to": "scx_simple",
+ "reason": "runq_p99_us regressed: baseline=3000 observed=5000 threshold=3450",
+ "confidence": null, "confirm_windows": null, "dwell_ms": null,
+ "apply": {"ok": true, "switch_ms": 120, "error": null},
+ "fallback": false, "degraded": false,
+ "verification": {"ok": false, "reason": "runq_p99_us regressed",
+   "checks": [{"metric": "runq_p99_us", "baseline": 3000,
+     "observed": 5000, "threshold": 3450, "ok": false}]},
+ "features": {"ts": 1796000009123, "window_ms": 1000, "util": 0.55,
+ "nr_running": 2.4, "runq_p99_us": 5000, "wakeup_rate": 1100,
+ "ctx_switch_rate": 9000, "psi_cpu_some": 0.22, "psi_io_some": 0.03}}
+```
 
 `trigger=fallback|degraded` 的记录额外带降级执行结果：
 
@@ -168,11 +189,14 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
    `/status` 的 `ops`、`state`、`fallback` 一一对应，否则无法证明
    “p99 变好是因为切到了 scx_rusty，而不是切换前 300 ms 的抖动”。
 3. **切换窗口样本丢弃**：Agent 在 `enabling/disabling` 期间不消费观测样本；
-   A 侧无需特殊处理，但**不得**在切换窗口内做性能统计。
+   A 侧无需特殊处理，但**不得**在切换窗口内做性能统计。切换后验效另丢弃
+   `verification.warmup_windows` 个窗口，再用 `sample_windows` 个稳定窗口的中位数比较。
 
 ## 5. 版本与变更流程
 
 - 本契约 `v0.1`：2026-11-30 由 B 起草，A 在 24 h 内确认或改。
+- `v0.2`：2026-12-10 增加 `rollback` trigger、`verification` 字段和摘要 `rollbacks`；
+  都是增量字段，A 的 policy_service 无需改动。
 - 每周最多冻结一次版本号（v0.2、v0.3…），变更走 PR，向后兼容一个版本。
 - 任一方改字段必须同步改 `tests/contract/`；契约测试不绿，A 的 loader 不算“做完”。
 
@@ -189,7 +213,11 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 ```
 
 覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
-切换期间状态、fallback 透传。
+切换期间状态（`enabling` + 并发 `E_BUSY`）、fallback 透传与清除（apply/unload）、
+`E_NOT_SUPPORTED` 与 `E_LOAD_FAIL` 失败回滚。切换、fallback 与错误码用例会自动以
+临时 socket 启动 `kernel/policy_service/server.py`（`--switch-ms` / `--fallback-on-start`
+/ `--unsupported` / `--fail-policy`），无需预先手动起服务；设置 `ACE_POLICY_SOCK` 时，
+同一套基础用例会额外跑在外部服务上。
 
 ### 6.1 数据格式门禁（A/C 用）
 
@@ -229,13 +257,16 @@ python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
  "backend": "unix", "observer": "jsonl",
  "decisions_log": "results/run-01/decisions.jsonl",
  "started_ts": 1796000000123, "finished_ts": 1796000070123, "duration_ms": 70000,
- "windows": 70, "decisions": 8, "applied": 8, "failed": 0, "degraded": false}
+ "windows": 70, "decisions": 8, "applied": 8, "failed": 0,
+ "rollbacks": 0, "degraded": false}
 ```
 
 - `started_ts` / `finished_ts`：真实时间 epoch 毫秒，用于和 workload 时间轴对齐；
 - `duration_ms`：Agent 进程内单调时钟耗时，不受系统时间调整影响；
 - `windows`：实际处理窗口数，可能因 `--steps` 达到或观测源结束而少于请求值；
 - `decisions` / `applied` / `failed`：路由决策数、成功切换数、失败数；
+- `rollbacks`：切换后验效失败并自动恢复上一策略的次数；大于 0 时需在报告中说明，
+  但不单独判本轮无效；
 - `degraded`：本次运行是否进入降级模式（含 watchdog fallback 或内核不支持）；
 - `backend` / `observer`：profile 中的配置类型；有 `--backend` 覆盖时记录覆盖值。
 

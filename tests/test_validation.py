@@ -75,6 +75,37 @@ def fallback_decision(ts: int = 1_796_000_000_000, **overrides) -> dict:
     return data
 
 
+def rollback_decision(ts: int = 1_796_000_000_000, **overrides) -> dict:
+    data = router_decision(
+        ts=ts,
+        trigger="rollback",
+        load_class_from="latency",
+        load_class_to="mixed",
+        policy_from="scx_lavd",
+        policy_to="scx_simple",
+        reason="runq_p99_us regressed",
+        confidence=None,
+        confirm_windows=None,
+        dwell_ms=None,
+        apply={"ok": True, "switch_ms": 0},
+        verification={
+            "ok": False,
+            "reason": "runq_p99_us regressed",
+            "checks": [
+                {
+                    "metric": "runq_p99_us",
+                    "baseline": 3000,
+                    "observed": 5000,
+                    "threshold": 3450,
+                    "ok": False,
+                }
+            ],
+        },
+    )
+    data.update(overrides)
+    return data
+
+
 class TestObservationValidation(unittest.TestCase):
     def test_valid_observation(self) -> None:
         self.assertEqual(validate_observation_dict(observation()), [])
@@ -146,6 +177,24 @@ class TestDecisionValidation(unittest.TestCase):
         errors = validate_decision_dict(router_decision(policy_to=None, apply=None))
         self.assertIn("router record must set policy_to", errors)
         self.assertIn("router record must set apply", errors)
+
+    def test_valid_rollback_decision(self) -> None:
+        self.assertEqual(validate_decision_dict(rollback_decision()), [])
+
+    def test_rollback_requires_verification(self) -> None:
+        data = rollback_decision()
+        del data["verification"]
+        self.assertIn(
+            "rollback record must set verification",
+            validate_decision_dict(data),
+        )
+
+        data = rollback_decision()
+        data["verification"]["checks"] = []
+        self.assertIn(
+            "verification.checks must be a non-empty array",
+            validate_decision_dict(data),
+        )
 
     def test_valid_fallback_decision(self) -> None:
         self.assertEqual(validate_decision_dict(fallback_decision()), [])
