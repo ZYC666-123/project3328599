@@ -24,3 +24,34 @@ A3 按 [observer 文档](../observer/README.md) 构建并启动，记录实际�
 | L2-bare 正式性能矩阵 | BLOCKED | 待 C 完成有效轮次，回传 summary、IQR 与图表 |
 
 每行补充测试提交 SHA、执行时间、运行人、失败原因或证据路径。只在相应实测判据满足后填写 PASS。
+
+## #17 自研调度器的构建与验收
+
+A 与 C 在 L2-bare 上确认独占窗口，使用包含本工具的同一仓库提交。以普通账号执行构建。下例复用 SCX v1.0.10 构建助手的默认目录，如果 simple/rusty 已安装，请将 SCX_BIN_DIR 指向经过校验的安装目录。
+
+```bash
+set -euo pipefail
+: "${P_CPUSET:?请先按本机 P 核拓扑设置 P_CPUSET}"
+export SCX_BIN_DIR="${SCX_BIN_DIR:-$HOME/ace-scx-artifacts/v1.0.10/bin}"
+SCX_SRC="${SCX_WORK_DIR:-$HOME/src/scx-v1.0.10}"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+PACKAGE="$HOME/ace-scx-artifacts/ace-$STAMP"
+EVIDENCE="/var/tmp/ace-17-$STAMP"
+bash kernel/scx_ace/package.sh "$SCX_SRC" "$PACKAGE"
+sudo env ACE_ENABLE_REAL_SCX=1 python3 kernel/scx_ace/acceptance.py \\
+  --cpuset "$P_CPUSET" --scx-bin "$SCX_BIN_DIR" --package "$PACKAGE" --output "$EVIDENCE"
+sudo cat "$EVIDENCE/result.json"
+```
+
+前置条件为 Python ≥3.9 且具备 pidfd 支持、curl、taskset、systemd、6.12.119 和 BTF；simple/rusty 的构建步骤在上文。使用全新的 package 和证据目录。包内含可执行文件、SHA256SUMS 和 manifest.txt。保存包在仓库外。
+
+验收先运行 #23，再启动独立服务。记录完整热切换、非法输入、非默认参数幂等、启动失败回滚与 watchdog 恢复。故障注入使用私有目录替换 rusty 链接，再通过 pidfd 终止本服务持有的 ace 子进程。核对 events.jsonl、service.log、scheduler-logs/ 和 d7/。参数检查覆盖真实进程 argv；性能影响由 workload 对照测量。
+
+| Issue #17 回执 | 执行记录 |
+| --- | --- |
+| 主机、项目提交、scx 源提交、二进制 SHA256 | 待目标机生成 manifest.txt 和 SHA256SUMS |
+| #23、#17 切换及最终 disabled | 待执行，记录 d7/result.txt 与 result.json |
+| 非默认参数、失败回滚、watchdog | 待执行，引用 events.jsonl 和 service.log 时间段 |
+| 性能对照 | 待 C 单独采集，记录有效轮次及 summary 路径 |
+
+每次把实际命令、关键输出和日志路径回填 #17，原始日志和二进制留在数据机。失败保留本轮证据并在新目录重跑。
