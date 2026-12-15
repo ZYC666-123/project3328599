@@ -17,7 +17,7 @@ results/router-learning*.json
 
 # eval 骨架占位数据，不提交
 results/skeleton-*/
-
+*.docx
 *.qcow2
 *.img
 
