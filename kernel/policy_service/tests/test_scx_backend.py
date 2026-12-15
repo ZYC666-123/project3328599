@@ -52,8 +52,10 @@ class FakePopenFactory:
         self.ops_file = ops_file
         self.fail_policies = set(fail_policies)
         self.processes = []
+        self.commands = []
 
     def __call__(self, command, **kwargs):
+        self.commands.append(command)
         policy = Path(command[0]).name
         proc = FakeProcess(
             self.state_file,
@@ -113,6 +115,32 @@ class ScxBackendTests(unittest.TestCase):
         self.assertEqual([p["name"] for p in self.backend.policies()], ["scx_simple", "scx_rusty"])
         (self.bin_dir / "scx_rusty").unlink()
         self.assertEqual([p["name"] for p in self.backend.policies()], ["scx_simple"])
+
+    def test_ace_parameterized_switch_and_rollback(self):
+        ace = self.bin_dir / "scx_ace"
+        self.backend.enable_ace = True
+        self.assertEqual(self.backend.apply("scx_ace")["error"]["code"], "E_LOAD_FAIL")
+        ace.touch(mode=0o755)
+        schema = self.backend.policies()[-1]["params_schema"]
+        self.assertEqual(schema["properties"]["slice_us"]["default"], 4000)
+        for invalid in ({"slice_us": True}, {"slice_us": 499}, {"preempt_us": 4001},
+                        {"affinity": "socket"}, {"unknown": 1}):
+            self.assertEqual(self.backend.apply("scx_ace", invalid)["error"]["code"], "E_PARAM")
+        self.assertTrue(self.backend.apply("scx_simple")["ok"])
+        params = {"slice_us": 8000, "affinity": "llc"}
+        self.assertTrue(self.backend.apply("scx_ace", params)["ok"])
+        argv = self.factory.commands[-1]
+        self.assertEqual(argv[1:], ["--slice-us", "8000", "--preempt-us", "0", "--affinity", "llc"])
+        self.assertEqual(self.backend.apply("scx_ace", dict(params, preempt_us=0))["switch_ms"], 0)
+        self.assertEqual(len(self.factory.commands), 2)
+        self.factory.fail_policies.add("scx_rusty")
+        self.assertEqual(self.backend.apply("scx_rusty")["error"]["code"], "E_LOAD_FAIL")
+        self.assertEqual(self.factory.commands[-1], argv)
+        self.factory.fail_policies.clear()
+        for policy in ("scx_rusty", "scx_ace", "scx_simple"):
+            self.assertTrue(self.backend.apply(policy)["ok"])
+        self.assertTrue(self.backend.unload()["ok"])
+        self.assertTrue(all(p.poll() == 0 for p in self.factory.processes if p.policy != "scx_rusty"))
 
     def test_apply_idempotency_status_and_unload(self):
         first = self.backend.apply("scx_simple", {})
