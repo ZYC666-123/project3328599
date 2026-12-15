@@ -3,15 +3,15 @@
 
 子命令:
   fingerprint  采集本机内核 / 发行版 / BTF / sched_ext / CPU 拓扑 -> env-fingerprint.json
-  merge        把单轮单负载的 part 落成 raw/rep-N.json（v0.3 §8 每 workload 一个目录）
+  merge        把单轮单负载的 part 落成 raw/rep-N.json（v0.5 §8 每 workload 一个目录）
   summary      跨轮次聚合 median / IQR -> summary.json
 
 数据真实性约定:
   - 只有全部 part 均为 measured=true 时，汇总量才写入数值；否则 status=placeholder 且数值为 null。
-  - 自适应运行的切换次数与退化标记取自 run-rep-N/agent-summary.json
+  - 自适应运行的切换次数与退化标记取自 run-*/agent-summary.json（run-01、run-rep-N 等）
     （docs/interface.md §6.2），该文件缺失时字段置 null 并记录原因，不由本脚本推算或补造。
 
-依据: 团队仓 eval/README.md 数据格式 与 docs/methodology.md v0.3 第 8 节。
+依据: 团队仓 eval/README.md 数据格式 与 docs/methodology.md v0.5 第 8 节。
 """
 
 import argparse
@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 
@@ -102,7 +103,7 @@ def cpu_topology():
 def glibc_version():
     """返回 ldd 首行（如 'ldd (GNU libc) 2.38'）。
 
-    methodology v0.2 §8 要求 env-fingerprint.json 记录 glibc，跨机器对比时需要。
+    methodology v0.5 §8 要求 env-fingerprint.json 记录 glibc，跨机器对比时需要。
     """
     try:
         out = subprocess.check_output(["ldd", "--version"], stderr=subprocess.STDOUT)
@@ -122,7 +123,7 @@ def virtualization():
 
 
 def meminfo():
-    """读取 MemTotal / SwapTotal（methodology v0.2 §5 第 6 条要求 SwapUsed=0）。"""
+    """读取 MemTotal / SwapTotal（methodology v0.5 §5 第 6 条要求 SwapUsed=0）。"""
     info = {}
     try:
         with open("/proc/meminfo", "r", encoding="utf-8") as fh:
@@ -168,16 +169,53 @@ def tool_version(cmd):
     return out.splitlines()[0].strip() or None
 
 
+def wrk2_version():
+    """wrk2 版本：banner 版本行 + 二进制 sha256 前 12 位，两者都取。
+
+    wrk2 不支持标准 --version（退出码非 0 并打印 usage），旧实现只看退出码会记成
+    None，换过二进制也看不出来。这里不判退出码，从 stdout/stderr 里取第一条以
+    "wrk" 开头的 banner（如 "wrk 4.0.0 [epoll] Copyright (C) 2012 Will Glozer"），
+    再拼上二进制 sha256 前 12 位，形如
+    "wrk 4.0.0 [epoll] Copyright (C) 2012 Will Glozer; sha256:<12hex>"；
+    任一取不到就只写另一项，连二进制都找不到才返回 None。
+    """
+    banner = None
+    try:
+        proc = subprocess.run(["wrk2", "--version"], capture_output=True, text=True)
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        for line in out.splitlines():
+            s = line.strip()
+            if s and s.lower().startswith("wrk"):
+                banner = s[:120]
+                break
+    except Exception:
+        pass
+    exe = shutil.which("wrk2")
+    digest = None
+    if exe:
+        try:
+            h = hashlib.sha256()
+            with open(exe, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            digest = "sha256:" + h.hexdigest()[:12]
+        except Exception:
+            digest = None
+    if banner and digest:
+        return "%s; %s" % (banner, digest)
+    return banner or digest
+
+
 def tool_versions():
     """影响测量结果的工具版本，逐项记录。
 
     只记内核与 gcc 不够：nginx / wrk2 / redis / sysbench 任何一个换了版本，
     A 与 B 之间的差异就可能来自工具而非调度器，而事后从数据里看不出来。
-    取不到就写 None，不猜、不填假值。
+    wrk2 无 --version 时记录二进制 sha256 前 12 位；其余取不到就写 None，不猜、不填假值。
     """
     return {
         "nginx": tool_version(["nginx", "-v"]),
-        "wrk2": tool_version(["wrk2", "--version"]),
+        "wrk2": wrk2_version(),
         "redis_server": tool_version(["redis-server", "-v"]),
         "redis_benchmark": tool_version(["redis-benchmark", "-v"]),
         "sysbench": tool_version(["sysbench", "--version"]),
@@ -548,7 +586,7 @@ def cmd_fingerprint(args):
         except Exception:
             pass
 
-    # 期望值：methodology v0.2 §5 要求的固定变量。与上面的实际观测值分开记录，
+    # 期望值：methodology v0.5 §5 要求的固定变量。与上面的实际观测值分开记录，
     # 便于 applied=partial 时直接定位差异（是环境不提供该接口，还是设置未生效）。
     expected = {
         "cpu_governor": "performance",
@@ -623,7 +661,7 @@ def cmd_fingerprint(args):
         "reps": args.reps,
         "mode": args.mode,
         "cpuset": args.cpuset,
-        "methodology": "team-repo docs/methodology.md v0.3",
+        "methodology": "team-repo docs/methodology.md v0.5",
     }
     write_json(args.out, data)
     sys.stdout.write("  fingerprint -> %s (kernel=%s, distro=%s, sched_ext=%s, cpuset=%s)\n"
@@ -660,7 +698,7 @@ def cmd_fingerprint(args):
 def cmd_merge(args):
     """把单轮单负载的 part 落成 raw/rep-<N>.json。
 
-    methodology v0.3 §8 改为每个 workload 一个结果目录，merge 不再跨 workload 合并：
+    methodology v0.5 §8 改为每个 workload 一个结果目录，merge 不再跨 workload 合并：
     parts/rep-<N>.json 里只有一个 workload。旧布局（parts/rep-<N>-<wl>.json，三个
     workload 混在一个目录）仍兼容，合并结果多几个 workloads key，layout 字段注明来源。
     """
@@ -736,18 +774,22 @@ def _round_item_from_doc(name, doc):
 
 
 def scan_agent_rounds(result_dir):
-    """扫描 run-rep-<N>/agent-summary.json，产出 #20 P0-3 要求的每轮字段。
+    """扫描 run-*/agent-summary.json，产出 #20 P0-3 要求的每轮字段。
 
-    每轮一个目录是 methodology v0.3 §8 与 issue #20 P0-1 的布局。摘要缺失的轮次
-    如实记 found=false，不推算、不补造。
+    轮次目录名兼容 run-01（interface 示例）与 run-rep-<N>（本仓）；只有含
+    agent-summary.json 或 decisions.jsonl 的 run-* 目录才算一个轮次目录，
+    无关的 run-* 目录不计。每轮一个目录是 methodology v0.5 §8 与 issue #20 P0-1
+    的布局。摘要缺失的轮次如实记 found=false，不推算、不补造。
     """
     rounds = []
-    for d in sorted(glob.glob(os.path.join(result_dir, "run-rep-*"))):
+    for d in sorted(glob.glob(os.path.join(result_dir, "run-*"))):
         if not os.path.isdir(d):
             continue
         name = os.path.basename(d)
         path = os.path.join(d, "agent-summary.json")
         if not os.path.exists(path):
+            if not os.path.exists(os.path.join(d, "decisions.jsonl")):
+                continue
             rounds.append({"round": name, "found": False})
             continue
         try:
@@ -792,9 +834,10 @@ def cmd_summary(args):
     measured = all(d.get("measured") is True for d in docs)
 
     # 分两路收：数值进 buckets 做 median/IQR，非数值（口径标记类，如
-    # cpu_util_scope="system"）进 labels 原样保留。不能把非数值丢进 buckets：
-    # 它会被 numeric 过滤掉，变成一个 median=null / n=0 的空桶，"system" 这个
+    # cpu_util_scope="system-wide"）进 labels 原样保留。不能把非数值丢进 buckets：
+    # 它会被 numeric 过滤掉，变成一个 median=null / n=0 的空桶，"system-wide" 这个
     # 口径标注就彻底消失，报告里再也看不出 cpu_util 是全机口径还是进程口径。
+    # 旧采集值 "system" 在汇总时统一归一为 "system-wide"（与 methodology v0.5 §4.3 一致）。
     buckets = {}
     labels = {}
     seen = set()
@@ -806,6 +849,8 @@ def cmd_summary(args):
                 if val is None:
                     continue
                 if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    if mkey == "throughput.cpu_util_scope" and val == "system":
+                        val = "system-wide"
                     labels[mkey] = val
                     continue
                 buckets.setdefault(mkey, []).append(val)
@@ -833,7 +878,7 @@ def cmd_summary(args):
         else:
             metrics[key] = {"median": None, "iqr": None, "n": 0, "values": []}
 
-    # 自适应指标: 只从 run-rep-<N>/agent-summary.json 取，不自行推算。
+    # 自适应指标: 只从 run-*/agent-summary.json 取，不自行推算。
     switch_count = None
     degradation_rate = None
     degraded = None
@@ -842,7 +887,7 @@ def cmd_summary(args):
     reportable = None
     reportable_unverified = False
     # 与团队仓 summary 同名的 4 个摘要字段（agent_reportable 见下方 data 组装）。
-    # 团队版从结果目录根的 agent-summary.json 直读；本仓按每轮 run-rep-*/agent-summary.json
+    # 团队版从结果目录根的 agent-summary.json 直读；本仓按每轮 run-*/agent-summary.json
     # 聚合：所有已找到轮次取值一致才填该值，不一致时 schema 置 null、verdict 置 "mixed"。
     agent_summary_schema = None
     agent_data_quality = None
@@ -852,7 +897,7 @@ def cmd_summary(args):
     if getattr(args, "adaptive", 0):
         rounds = scan_agent_rounds(args.dir)
         if not rounds:
-            # 兼容旧布局：摘要直接放在结果目录根下或 run-01/。写入 note 说明来源，
+            # 兼容旧布局：摘要直接放在结果目录根下（单份）。写入 note 说明来源，
             # 避免与每轮摘要静默混淆。
             doc, note = load_agent_summary(args.dir)
             if doc is not None:
@@ -866,7 +911,7 @@ def cmd_summary(args):
                 if item["invalid_reasons"]:
                     invalid_rounds.append(item["round"])
             found = [r for r in rounds if r.get("found")]
-            rounds_note = ("run-rep-*/agent-summary.json: %d 轮，可并入 %d 轮"
+            rounds_note = ("run-*/agent-summary.json: %d 轮，可并入 %d 轮"
                            % (len(rounds), len(rounds) - len(invalid_rounds)))
             # 不能直接覆盖 agent_note：旧布局（根目录 / run-01）的说明会丢，
             # 读者就看不出这份摘要是"每轮一份"还是"整轮一份"。
@@ -914,7 +959,7 @@ def cmd_summary(args):
             reportable = False
             reportable_unverified = True
 
-    # 目录内只有一个 workload（v0.3 §8）；旧布局合并三个时按实际列出，不猜。
+    # 目录内只有一个 workload（v0.5 §8）；旧布局合并三个时按实际列出，不猜。
     wl_in_raw = sorted({w for d in docs for w in (d.get("workloads") or {})})
     workload = getattr(args, "workload", None) or (wl_in_raw[0] if len(wl_in_raw) == 1 else None)
 
@@ -934,7 +979,7 @@ def cmd_summary(args):
         "reps_expected": args.reps,
         "reps_found": len(files),
         "metrics": metrics,
-        # 口径标记（非观测量）：如 throughput.cpu_util_scope="system"。
+        # 口径标记（非观测量）：如 throughput.cpu_util_scope="system-wide"。
         # 单独放这里，不进 metrics，避免被当成可聚合的数值指标。
         "metric_labels": labels,
         "switch_count": switch_count,
@@ -957,7 +1002,7 @@ def cmd_summary(args):
         "agent_reportable": reportable,
         "agent_invalid_rounds": invalid_rounds,
         "agent_round_details": rounds,
-        "methodology": "team-repo docs/methodology.md v0.3 §8",
+        "methodology": "team-repo docs/methodology.md v0.5 §8",
         "note": ("placeholder values are null; never cite them as results" if not measured
                  else "produced from measured raw files"),
     }

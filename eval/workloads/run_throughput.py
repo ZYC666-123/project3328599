@@ -8,7 +8,7 @@
   4. 正式: clean 后计时编译到完成，记录耗时与 CPU 利用率
   5. stdout 最后一行输出 JSON 指标
 
-关键约束（methodology v0.2 §4/§5，2026-12-14 修订）:
+关键约束（methodology v0.5 §4/§5，2026-12-15 修订）:
   - 源码树与编译器版本必须固定，否则不同轮次不可比。
   - jobs 取 **cpuset 的核数**（不写死 16，也不取全机核数）：绑 16 核就 -j16，
     否则 2 倍超订会让编译时长混入调度争抢开销。L2-bare 裸机与 L2-vm 虚机
@@ -188,7 +188,7 @@ def main():
     metrics = {
         "duration_s": round(elapsed, 3),
         "cpu_util": round(util, 2),
-        "cpu_util_scope": "system",
+        "cpu_util_scope": "system-wide",
         "cpu_busy_cores": round(busy, 2),
         "cpuset_cores": cpuset_cores(args.cpuset),
         "total_cores": os.cpu_count(),
