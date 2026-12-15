@@ -8,7 +8,7 @@
 
 数据真实性约定:
   - 只有全部 part 均为 measured=true 时，汇总量才写入数值；否则 status=placeholder 且数值为 null。
-  - 自适应运行的切换次数与退化标记取自 run-rep-N/agent-summary.json
+  - 自适应运行的切换次数与退化标记取自 run-*/agent-summary.json（run-01、run-rep-N 等）
     （docs/interface.md §6.2），该文件缺失时字段置 null 并记录原因，不由本脚本推算或补造。
 
 依据: 团队仓 eval/README.md 数据格式 与 docs/methodology.md v0.5 第 8 节。
@@ -170,31 +170,40 @@ def tool_version(cmd):
 
 
 def wrk2_version():
-    """wrk2 版本：支持 --version 时取首行，否则退回二进制 sha256 前 12 位。
+    """wrk2 版本：banner 版本行 + 二进制 sha256 前 12 位，两者都取。
 
-    wrk2 常见源码构建不支持 --version（返回非零并打印 usage），只看退出码会记成
-    None，换过二进制也看不出来。退回值形如 "sha256:<12hex>"，用于核对 A/B 是否
-    同一二进制；连二进制都找不到才返回 None。
+    wrk2 不支持标准 --version（退出码非 0 并打印 usage），旧实现只看退出码会记成
+    None，换过二进制也看不出来。这里不判退出码，从 stdout/stderr 里取第一条以
+    "wrk" 开头的 banner（如 "wrk 4.0.0 [epoll] Copyright (C) 2012 Will Glozer"），
+    再拼上二进制 sha256 前 12 位，形如
+    "wrk 4.0.0 [epoll] Copyright (C) 2012 Will Glozer; sha256:<12hex>"；
+    任一取不到就只写另一项，连二进制都找不到才返回 None。
     """
+    banner = None
     try:
         proc = subprocess.run(["wrk2", "--version"], capture_output=True, text=True)
-        if proc.returncode == 0:
-            out = (proc.stdout or proc.stderr or "").strip()
-            if out:
-                return "version:" + out.splitlines()[0].strip()[:120]
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        for line in out.splitlines():
+            s = line.strip()
+            if s and s.lower().startswith("wrk"):
+                banner = s[:120]
+                break
     except Exception:
         pass
     exe = shutil.which("wrk2")
-    if not exe:
-        return None
-    try:
-        h = hashlib.sha256()
-        with open(exe, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        return "sha256:" + h.hexdigest()[:12]
-    except Exception:
-        return None
+    digest = None
+    if exe:
+        try:
+            h = hashlib.sha256()
+            with open(exe, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            digest = "sha256:" + h.hexdigest()[:12]
+        except Exception:
+            digest = None
+    if banner and digest:
+        return "%s; %s" % (banner, digest)
+    return banner or digest
 
 
 def tool_versions():
@@ -765,18 +774,22 @@ def _round_item_from_doc(name, doc):
 
 
 def scan_agent_rounds(result_dir):
-    """扫描 run-rep-<N>/agent-summary.json，产出 #20 P0-3 要求的每轮字段。
+    """扫描 run-*/agent-summary.json，产出 #20 P0-3 要求的每轮字段。
 
-    每轮一个目录是 methodology v0.5 §8 与 issue #20 P0-1 的布局。摘要缺失的轮次
-    如实记 found=false，不推算、不补造。
+    轮次目录名兼容 run-01（interface 示例）与 run-rep-<N>（本仓）；只有含
+    agent-summary.json 或 decisions.jsonl 的 run-* 目录才算一个轮次目录，
+    无关的 run-* 目录不计。每轮一个目录是 methodology v0.5 §8 与 issue #20 P0-1
+    的布局。摘要缺失的轮次如实记 found=false，不推算、不补造。
     """
     rounds = []
-    for d in sorted(glob.glob(os.path.join(result_dir, "run-rep-*"))):
+    for d in sorted(glob.glob(os.path.join(result_dir, "run-*"))):
         if not os.path.isdir(d):
             continue
         name = os.path.basename(d)
         path = os.path.join(d, "agent-summary.json")
         if not os.path.exists(path):
+            if not os.path.exists(os.path.join(d, "decisions.jsonl")):
+                continue
             rounds.append({"round": name, "found": False})
             continue
         try:
@@ -865,7 +878,7 @@ def cmd_summary(args):
         else:
             metrics[key] = {"median": None, "iqr": None, "n": 0, "values": []}
 
-    # 自适应指标: 只从 run-rep-<N>/agent-summary.json 取，不自行推算。
+    # 自适应指标: 只从 run-*/agent-summary.json 取，不自行推算。
     switch_count = None
     degradation_rate = None
     degraded = None
@@ -874,7 +887,7 @@ def cmd_summary(args):
     reportable = None
     reportable_unverified = False
     # 与团队仓 summary 同名的 4 个摘要字段（agent_reportable 见下方 data 组装）。
-    # 团队版从结果目录根的 agent-summary.json 直读；本仓按每轮 run-rep-*/agent-summary.json
+    # 团队版从结果目录根的 agent-summary.json 直读；本仓按每轮 run-*/agent-summary.json
     # 聚合：所有已找到轮次取值一致才填该值，不一致时 schema 置 null、verdict 置 "mixed"。
     agent_summary_schema = None
     agent_data_quality = None
@@ -884,7 +897,7 @@ def cmd_summary(args):
     if getattr(args, "adaptive", 0):
         rounds = scan_agent_rounds(args.dir)
         if not rounds:
-            # 兼容旧布局：摘要直接放在结果目录根下或 run-01/。写入 note 说明来源，
+            # 兼容旧布局：摘要直接放在结果目录根下（单份）。写入 note 说明来源，
             # 避免与每轮摘要静默混淆。
             doc, note = load_agent_summary(args.dir)
             if doc is not None:
@@ -898,7 +911,7 @@ def cmd_summary(args):
                 if item["invalid_reasons"]:
                     invalid_rounds.append(item["round"])
             found = [r for r in rounds if r.get("found")]
-            rounds_note = ("run-rep-*/agent-summary.json: %d 轮，可并入 %d 轮"
+            rounds_note = ("run-*/agent-summary.json: %d 轮，可并入 %d 轮"
                            % (len(rounds), len(rounds) - len(invalid_rounds)))
             # 不能直接覆盖 agent_note：旧布局（根目录 / run-01）的说明会丢，
             # 读者就看不出这份摘要是"每轮一份"还是"整轮一份"。

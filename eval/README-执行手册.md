@@ -364,7 +364,7 @@ kill %1
 
 基线 C 的 6.6 只作兼容性对照，不进主结论；若只能在虚机跑，须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
 
-`--adaptive` 边界：当前 `run_all.sh` 只检查 `policy_service` socket，并聚合已存在的 `run-rep-<N>/agent-summary.json`；它**不会启动 Agent，也不代跑自适应端到端**。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得把 adaptive 结果按已验收处理。
+`--adaptive` 边界：当前 `run_all.sh` 只检查 `policy_service` socket，并聚合已存在的 `run-*/agent-summary.json`（每轮一个目录，兼容 `run-01` 与 `run-rep-<N>`）；它**不会启动 Agent，也不代跑自适应端到端**。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得把 adaptive 结果按已验收处理。
 
 单档预计耗时：latency 与 mixed 各 `10s 预热 + 60s 稳态`，throughput 每轮约 3 s（含首轮预热，随源码树规模变化），5 轮合计约 12 分钟；四档合计约 50 分钟。
 
@@ -379,7 +379,7 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 ├── env-fingerprint.json     环境指纹（内核、CPU 型号、绑核、固定变量是否生效）
 ├── raw/rep-<N>.json         单轮该 workload 的原始数据（5 轮即 5 份）
 ├── parts/rep-<N>.json       该轮 workload 发射器的原始输出（raw 的上游，保留备查）
-├── run-rep-<N>/             仅 adaptive 轮次：该轮的 Agent 证据
+├── run-<轮次>/              仅 adaptive 轮次：该轮的 Agent 证据（`run-01` 或 `run-rep-<N>` 均可，汇总按 `run-*` 扫描）
 │   ├── decisions.jsonl      该轮决策日志（validate decisions 校验）
 │   └── agent-summary.json   该轮运行摘要（schema 0.2，含 data_quality）
 ├── summary.json             跨轮汇总（中位数 + IQR + agent_rounds 等）
@@ -596,4 +596,4 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | 2026-12-14 22:05 | **改度量口径（A 未跑，三套数据同算法）**：`latency` 的 p99/p999 从"取第一个 ≥ 目标分位的整行"（上界估计，偏高幅度随尾部斜率变化，A/B 不可拆）改为**按 `TotalCount` 在相邻采样点间线性插值**；命中采样点时结果与旧实现完全一致。p50/p99/p999 任一缺失即报 `E_PARSE`（原先只校验 p50，p99/p999 缺失仍写 `measured=true`，验收只看 measured 会放行）。`_emit.py` 的 real 路径新增**指标键与 `METRIC_FIELDS` 强制比对**（不一致返 6）；`E_RUNNER` 返回码 3 → **4**（3 的语义是 profile/形态不符，runner 丢失属依赖缺失）。`run_all.sh` 失败时补 `[fail] workload/rep/退出码 + 已完成 X/3` 摘要，**fail-fast 语义不变**。README §11 按 real 的真实行为改写（原句承诺"记为 measured=false"，而 `_emit.py` 失败时不落盘） |
 | 2026-12-14 22:30 | `mixed` 按其真实行为改写（**不改指标键、不改产物格式**）：① 文档原写"mixed 也是预热 10 s + 稳态 60 s"，实际 redis 半边无预热、时长由 `-n` 决定，改为 §5 的三窗口对照表（`T_sb` / `T_r` / 重叠段），并写明 `ctx_switch_count` 覆盖全窗口、含 sysbench 单负载段、重叠段无采样点因而不可拆分，只能作趋势参考；② `redis-benchmark -n` 是**每测试项**次数（`-t set,get` 合计 2M），此前按 1M 理解；③ 解析器改为按 `SET:`/`GET:` 前缀分别取值，**缺 GET 行即 `E_PARSE`**（原实现取最后一行，GET 缺失或 `p50=-nan` 时会静默把 SET 数值记成 GET），SET 数值打到 stderr 供交叉核对；④ 删除 docstring 里非 `-q` 真实格式的示例行，`mixed.sh` 头注释的"p99"改为 p50。固定窗口与 SET/GET 分字段属口径变更，待团队确认 |
 | 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，需团队确认）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
-| 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 无 `--version` 时回退二进制 `sha256:<前12位>`；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-rep-*`，不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用 |
+| 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 版本记录改为 banner 版本行 + 二进制 `sha256:<前12位>`（不判 `--version` 退出码，取输出里第一条 `wrk` 开头的 banner）；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-*` 每轮摘要（`run-01` / `run-rep-<N>`），不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用；⑥ `summarize.py` 每轮摘要扫描由 `run-rep-*` 放宽为 `run-*`（以含 `agent-summary.json` 或 `decisions.jsonl` 的目录为轮次目录，无关目录不计） |
