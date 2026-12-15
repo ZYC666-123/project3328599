@@ -20,7 +20,8 @@ redis 退出那一刻没有 ctxt 采样点（只有 start 与 sysbench 结束两
 T_r 是 redis 吞吐的函数，也就是被测调度器的函数：调度器更差 -> rps 更低 -> T_r 更长
 -> ctx 里双负载段占比变大。因此 A/B 的 ctx_switch_count 之差混入了构成比例差异，
 该字段只能作趋势参考，不能当"混合负载干扰代价"的精确度量。
-是否改为固定窗口（redis 循环跑满 duration）需与团队定口径，见 docs/待沟通清单.md。
+是否改为固定窗口（redis 循环跑满 duration）属口径变更，仍需团队确认，当前实现保持
+redis 由 -n 决定时长；该字段只作趋势参考，不作精确度量。
 
 依据: docs/methodology.md §4 "sysbench cpu + redis-benchmark 并发"。
 """

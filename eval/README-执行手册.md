@@ -86,7 +86,7 @@ git clone https://github.com/giltene/wrk2.git
 cd wrk2
 make -j"$(nproc)"
 sudo cp wrk /usr/local/bin/wrk2
-wrk2 --version          # 有输出即成功
+wrk2 --help 2>&1 | head -n 3   # 显示 usage 即成功（该分支不支持 --version）
 ```
 
 编译报 `openssl/ssl.h: No such file` 时先补依赖再重编：
@@ -208,7 +208,7 @@ grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS
 - `throughput.cpu_util` 是 **system-wide** 口径（分母是 `/proc/stat` 全系统 jiffies）。绑 16 核跑
   32 逻辑 CPU 的机器，理论上限约 50%，**不是"只用了半个 CPU"**。真正的进程树并行度看
   `cpu_busy_cores`（子进程 CPU 秒 ÷ 墙钟秒），该值接近绑核数才说明压满了。
-  口径标记存放在 `summary.json` 的 `metric_labels` 里（`throughput.cpu_util_scope = "system"`）。
+  口径标记存放在 `summary.json` 的 `metric_labels` 里（`throughput.cpu_util_scope = "system-wide"`）。
 - `throughput.jobs` 取 **cpuset 的核数**（绑 16 核即 `-j16`），不取全机核数。绑 16 核却 `-j32`
   是 2 倍超订，编译时长会混入调度争抢开销，而这份开销本身随调度器变化，等于把被测对象
   混进了负载定义。
@@ -238,8 +238,8 @@ grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS
   拿不到，事后也无法从总数里拆出来。
 - `T_r` 是 redis 吞吐的函数，也就是被测调度器的函数：调度器更差 → rps 更低 → `T_r` 更长
   → ctx 里双负载段占比变大。**因此 `ctx_switch_count` 只能作趋势参考，不能当"混合负载干扰
-  代价"的精确度量。** 改成固定窗口（redis 循环跑满 `duration`）属口径变更，已列入
-  `docs/待沟通清单.md`，本轮未改。
+  代价"的精确度量。** 改成固定窗口（redis 循环跑满 `duration`）属口径变更，待团队确认，
+  本轮未改。
 - `redis_p50_us` / `throughput_eps` 记录的是 **GET**：`-t set,get` 里 SET 的 1M 次不进入指标。
   `redis-benchmark -q` 只输出 p50，拿不到 p99，字段名如实标注。SET 的数值会打到 stderr
   供交叉核对——若 SET 明显慢于 GET，说明写入路径才是瓶颈，报告不能只写 GET。
@@ -364,6 +364,8 @@ kill %1
 
 基线 C 的 6.6 只作兼容性对照，不进主结论；若只能在虚机跑，须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
 
+`--adaptive` 边界：当前 `run_all.sh` 只检查 `policy_service` socket，并聚合已存在的 `run-rep-<N>/agent-summary.json`；它**不会启动 Agent，也不代跑自适应端到端**。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得把 adaptive 结果按已验收处理。
+
 单档预计耗时：latency 与 mixed 各 `10s 预热 + 60s 稳态`，throughput 每轮约 3 s（含首轮预热，随源码树规模变化），5 轮合计约 12 分钟；四档合计约 50 分钟。
 
 跑测期间不要做其他重负载操作（不要开浏览器、不要同时编译、不要下载），否则数据作废。
@@ -449,7 +451,7 @@ print('reps     =', d.get('reps_found'), '/', d.get('reps_expected'))
 | 字段 | 取值来源 | 变了会让什么失真 |
 |---|---|---|
 | `kernel_cmdline` | `/proc/cmdline` | `isolcpus=` / `nosmt` / `maxcpus=` 会改变可用 CPU 集合，绑核口径随之失效 |
-| `tool_versions` | nginx / wrk2 / redis-server / redis-benchmark / sysbench / make / cpupower 各取首行 | 压测工具换版本，A/B 差值可能来自工具而非调度器 |
+| `tool_versions` | nginx / wrk2 / redis-server / redis-benchmark / sysbench / make / cpupower 各取版本首行；wrk2 不支持 `--version` 时记为二进制 `sha256:<前12位>` | 压测工具换版本，A/B 差值可能来自工具而非调度器 |
 | `nginx_config` | `nginx -T` 展开后取 `worker_processes` + 全文 sha256 | `auto` 会按 CPU 数起 worker，直接改变服务端并发与 p99 |
 | `system_state` | `systemctl is-active irqbalance` / `tuned-adm active` / THP 生效值 | 中断搬移、CPUfreq/EPP 改写、大页策略，都会给延迟尾部加一个说不清的分量 |
 
@@ -466,7 +468,7 @@ print('state   =', d.get('system_state'))
 
 `system_state` 三项若为 `irqbalance=active`、THP=`always` 或 performance 系 tuned profile，
 `ace-formal.sh` 前置检查会打 `WARN` 但**不中断采集**——停服务属于改变测量条件，
-需团队确认（见 `docs/待沟通清单.md` 第 11 项）。**这两处只是把状态记下来，不是修复**。
+仍需团队确认是否统一关闭（当前只记录状态，未修复）。
 
 # 4. 构建可复现证据（在 env-fingerprint.json）
 
@@ -538,7 +540,7 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | `E_NGINX: 127.0.0.1:80 not reachable` | 服务 | nginx 没起。`sudo systemctl start nginx` |
 | `E_REDIS: 127.0.0.1:6379 not reachable` | 服务 | redis 没起。`sudo systemctl start redis-server` |
 | `E_SRCTREE` | 前置 | 编译树不存在。做 §4 |
-| `E_PARSE: cannot find latency percentiles` | 解析 | wrk2 版本不符预期。`wrk2 --version` 确认是 wrk 4.0.0 分支版本，重编 §2.1 |
+| `E_PARSE: cannot find latency percentiles` | 解析 | wrk2 版本不符预期。核对 `wrk2` 二进制 `sha256` 与构建记录，必要时按 §2.1 重编 |
 | `E_PARSE: cannot parse redis-benchmark output` | 解析 | redis 版本不符预期。`redis-benchmark --version` 记录版本后反馈 |
 | `E_POLICY: --adaptive requires policy_service` | 前置 | 自适应跑测需要 policy socket。确认服务已启动，或去掉 `--adaptive` |
 | `invalid --profile` | 参数 | 只接受 `l1` / `l2-bare` / `l2-vm`，裸机数据机用 `l2-bare`。旧值 `l3` 可用但告警；`l2` 不再接受 |
@@ -578,30 +580,6 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 
 `skeleton` 模式不执行任何负载，它的 `measured=false` 是**占位标记**，不代表失败。
 
-### 11.1 文档与代码一致性自检
-
-```bash
-bash eval/selfcheck-docs.sh
-```
-
-检查 6 类、共 13 项断言：
-
-| 类 | 项数 | 内容 |
-|---|---|---|
-| ① flag 双向一致 | 2 | `usage()` 列出但 case 不认；case 支持但 `usage()` 未说明 |
-| ② 废弃表述不得复活 | 4 | "cpuset 按 nproc 取全核" 3 条表述 + 第二份 `resolve_cpuset` 实现（正文按此措辞书写，不写函数签名，否则会命中本项） |
-| ③ 退出码有代码出口 | 1 | `usage()` 里每个码都能在代码里找到对应 `exit`/`fail` |
-| ④ 两处码集合一致 | 1 | 本文件 §11 表格的码集合 == `usage()` 的码集合 |
-| ⑤ 固定变量失败不占码 | 2 | §11 表格不得把某个码归给它；须显式写明只降级为 `partial` |
-| ⑥ 工具输出样例不得编造 | 3 | 脚本里 `FAKE_SAMPLES` 列出的三条已知假片段不得复活（**正文不复述其字面值**，否则会命中本项）；`redis-benchmark` 样例行须以 `SET:`/`GET:` 开头；`run_mixed.py` 必须按测试项名取值（防止回退成"取最后一行"而把 SET 记成 GET） |
-
-第 ⑥ 类是**同类问题第 3 次复发后**加的：注释里的"工具输出样例"如果凭想象写，程序不会报错，
-但读的人会按错误格式调参数、按错误格式写解析。它只能守住**已知**的三种，不能代替"样例必须
-来自实测或官方文档"这条纪律。
-
-改动 `run_all.sh` 的 `usage()` 或本节退出码表后**必须跑一次**——这类不一致不改变程序行为，
-任何测试都抓不到。全通过退出码 0，有失败退出码 1 并打印文件名与行号。
-
 ---
 
 ## 12. 变更记录
@@ -613,8 +591,9 @@ bash eval/selfcheck-docs.sh
 | 2026-12-14 | 对齐 methodology §5 修订：throughput 改为批次计时、1 次预热 + 5 次正式（`run_all.sh` 仅首轮预热），`cpu_util` 标注 system-wide 并新增 `cpu_busy_cores` / `cpuset_cores` / `total_cores`；fingerprint 新增 `gcc_version`、`build_tree`、`p_core_proof` |
 | 2026-12-14 | 结果目录改为 methodology v0.3 §8 布局：**每个 workload 一个目录** `results/<date>-<profile>-<workload>-<policy-or-adaptive>/`，一次 run_all 产出 3 个目录；`raw/rep-<N>.json` 只含该 workload（不再三段合并）；新增 `--policy` 参数；adaptive 轮次的证据固定落 `run-rep-<N>/{decisions.jsonl,agent-summary.json}`；`summary.json` 新增 `workload` / `agent_rounds` / `agent_reportable` / `agent_invalid_rounds` / `agent_round_details`；文档里不存在的 `summary.csv` 已删除 |
 | 2026-12-14 | 编译树 200 → **600 个 C 文件**（200 的树实测单轮仅 3.03 s，固定开销占 2%）；`throughput` 的 `jobs` 改为取 **cpuset 核数**（原取全机 32 核，绑 16 核时属 2× 超订）。配套新增 `ace-make-tree.sh` 幂等重建脚本，`ace-formal.sh` 增 `--rebuild-tree`，§4 补一条命令入口、§7 拆出裸机最短路径 |
-| 2026-12-14 21:25 | 文案一致性修正（不改执行路径）：`--cpuset` 帮助与头部注释去掉"按 nproc 取全核"的旧口径；退出码表按真实出口重写（4 = 负载依赖/源树，固定变量失败不占码，补 6 = 解析失败）；methodology 引用改为只写章节号、不写版本号；参数行与产物清单补全（`*.png`、`-h/--help`）；`.gitignore` 范围表述纠正。新增 `eval/selfcheck-docs.sh` 与 §11.1 自检入口；`_env.sh` 中无调用方的 `resolve_cpuset()` 删除 |
-| 2026-12-14 21:46 | 修正"兜底绑全核"静默通过：`summarize.py cpuset` 在无 P/E 证据时**正常返回**全核，原先 `run_all.sh` 只在"探测返回空"才告警，导致大小核机器上会静默绑 E 核。改为一次 `--json` 同时取 `cpuset`+`source`，`source=all_cpus_fallback` 时打印 `[warn] 未取到 P/E 拓扑证据…`，取不到输出另记 `nproc_fallback` 并告警（**新增 stderr 提示，不改数据格式**）；help 与 §6 第 4 条同步改写。`summarize.py` 指标分流注释按 skeleton 实况更正（全 `None` 时口径标记以空桶留在 `metrics`、`metric_labels` 为 `{}`）。§11.1 改为"5 类 10 项"并附表 |
+| 2026-12-14 21:25 | 文案一致性修正（不改执行路径）：`--cpuset` 帮助与头部注释去掉"按 nproc 取全核"的旧口径；退出码表按真实出口重写（4 = 负载依赖/源树，固定变量失败不占码，补 6 = 解析失败）；methodology 引用改为只写章节号、不写版本号；参数行与产物清单补全（`*.png`、`-h/--help`）；`.gitignore` 范围表述纠正；`_env.sh` 中无调用方的 `resolve_cpuset()` 删除 |
+| 2026-12-14 21:46 | 修正"兜底绑全核"静默通过：`summarize.py cpuset` 在无 P/E 证据时**正常返回**全核，原先 `run_all.sh` 只在"探测返回空"才告警，导致大小核机器上会静默绑 E 核。改为一次 `--json` 同时取 `cpuset`+`source`，`source=all_cpus_fallback` 时打印 `[warn] 未取到 P/E 拓扑证据…`，取不到输出另记 `nproc_fallback` 并告警（**新增 stderr 提示，不改数据格式**）；help 与 §6 第 4 条同步改写。`summary.json` 指标分流注释按 skeleton 实况更正（全 `None` 时口径标记以空桶留在 `metrics`、`metric_labels` 为 `{}`） |
 | 2026-12-14 22:05 | **改度量口径（A 未跑，三套数据同算法）**：`latency` 的 p99/p999 从"取第一个 ≥ 目标分位的整行"（上界估计，偏高幅度随尾部斜率变化，A/B 不可拆）改为**按 `TotalCount` 在相邻采样点间线性插值**；命中采样点时结果与旧实现完全一致。p50/p99/p999 任一缺失即报 `E_PARSE`（原先只校验 p50，p99/p999 缺失仍写 `measured=true`，验收只看 measured 会放行）。`_emit.py` 的 real 路径新增**指标键与 `METRIC_FIELDS` 强制比对**（不一致返 6）；`E_RUNNER` 返回码 3 → **4**（3 的语义是 profile/形态不符，runner 丢失属依赖缺失）。`run_all.sh` 失败时补 `[fail] workload/rep/退出码 + 已完成 X/3` 摘要，**fail-fast 语义不变**。README §11 按 real 的真实行为改写（原句承诺"记为 measured=false"，而 `_emit.py` 失败时不落盘） |
-| 2026-12-14 22:30 | `mixed` 按其真实行为改写（**不改指标键、不改产物格式**）：① 文档原写"mixed 也是预热 10 s + 稳态 60 s"，实际 redis 半边无预热、时长由 `-n` 决定，改为 §5 的三窗口对照表（`T_sb` / `T_r` / 重叠段），并写明 `ctx_switch_count` 覆盖全窗口、含 sysbench 单负载段、重叠段无采样点因而不可拆分，只能作趋势参考；② `redis-benchmark -n` 是**每测试项**次数（`-t set,get` 合计 2M），此前按 1M 理解；③ 解析器改为按 `SET:`/`GET:` 前缀分别取值，**缺 GET 行即 `E_PARSE`**（原实现取最后一行，GET 缺失或 `p50=-nan` 时会静默把 SET 数值记成 GET），SET 数值打到 stderr 供交叉核对；④ 删除 docstring 里非 `-q` 真实格式的示例行，`mixed.sh` 头注释的"p99"改为 p50。固定窗口与 SET/GET 分字段属口径变更，列入 `docs/待沟通清单.md` |
-| 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，见 `docs/待沟通清单.md` 第 11 项）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
+| 2026-12-14 22:30 | `mixed` 按其真实行为改写（**不改指标键、不改产物格式**）：① 文档原写"mixed 也是预热 10 s + 稳态 60 s"，实际 redis 半边无预热、时长由 `-n` 决定，改为 §5 的三窗口对照表（`T_sb` / `T_r` / 重叠段），并写明 `ctx_switch_count` 覆盖全窗口、含 sysbench 单负载段、重叠段无采样点因而不可拆分，只能作趋势参考；② `redis-benchmark -n` 是**每测试项**次数（`-t set,get` 合计 2M），此前按 1M 理解；③ 解析器改为按 `SET:`/`GET:` 前缀分别取值，**缺 GET 行即 `E_PARSE`**（原实现取最后一行，GET 缺失或 `p50=-nan` 时会静默把 SET 数值记成 GET），SET 数值打到 stderr 供交叉核对；④ 删除 docstring 里非 `-q` 真实格式的示例行，`mixed.sh` 头注释的"p99"改为 p50。固定窗口与 SET/GET 分字段属口径变更，待团队确认 |
+| 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，需团队确认）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
+| 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 无 `--version` 时回退二进制 `sha256:<前12位>`；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-rep-*`，不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用 |

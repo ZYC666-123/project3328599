@@ -1,6 +1,6 @@
 # 评测线执行说明（L2-bare 主数据）
 
-版本：2026-12-14。依据 `docs/methodology.md` v0.3、`docs/interface.md` v0.5 与 Issue #12。任何未执行的步骤均标记 BLOCKED，不得用模拟结果代替实测。
+版本：2026-12-15。依据 `docs/methodology.md` v0.5、`docs/interface.md` v0.6 与 Issue #12。任何未执行的步骤均标记 BLOCKED，不得用模拟结果代替实测。
 
 ## 0. 环境边界
 
@@ -97,49 +97,16 @@ git clone https://github.com/giltene/wrk2.git
 cd wrk2
 make -j"$(nproc)"
 sudo cp wrk /usr/local/bin/wrk2
-wrk2 --version
+wrk2 --help 2>&1 | head -n 3
 ~~~
 
 若缺少 OpenSSL/zlib 开发头文件：Ubuntu 安装 libssl-dev、zlib1g-dev；openEuler 按启用仓库安装 openssl-devel、zlib-devel 后重新编译。
 
 ### 3.2 throughput 固定源码树
 
-默认目录 /usr/src/ace-build-tree，可用 ACE_BUILD_TREE 指定。目录不存在或没有 Makefile 时，runner 会以 E_SRCTREE 失败，不会跳过该负载。
+默认目录 /usr/src/ace-build-tree，可用 ACE_BUILD_TREE 指定。目录不存在或没有 Makefile 时，runner 会以 E_SRCTREE 失败，不会跳过该负载。固定树为 **600 个 C 文件**（构建与重建命令见 `eval/README-执行手册.md` §4 与 `ace-make-tree.sh`；旧版 200 文件树实测单轮仅 3.03 s，固定开销占比过高，已弃用）。
 
-~~~bash
-sudo mkdir -p /usr/src/ace-build-tree
-sudo chown "$USER":"$(id -gn)" /usr/src/ace-build-tree
-cd /usr/src/ace-build-tree
-python3 - <<'PY'
-N = 200
-for idx in range(N):
-    parts = ['#include <stdio.h>', '#include <math.h>', '']
-    for k in range(120):
-        parts.append('double g%d_%d(double x) { volatile double s=0; '
-                     'for(int i=0;i<200;i++) s += sin(x*i)*cos(x+i); return s; }' % (idx, k))
-    parts.append('int main(void) { volatile double t=0;')
-    for k in range(120):
-        parts.append('  t += g%d_%d(t);' % (idx, k))
-    parts.append('  printf("%f\\n", t); return 0; }')
-    open('unit_%03d.c' % idx, 'w').write('\n'.join(parts) + '\n')
-objs = ' '.join('unit_%03d.o' % i for i in range(N))
-makefile = (
-    'CC ?= gcc\n'
-    'CFLAGS ?= -O0\n'
-    'OBJS = ' + objs + '\n\n'
-    'all: $(OBJS)\n\n'
-    '%.o: %.c\n'
-    '\t$(CC) $(CFLAGS) -c $< -o $@\n\n'
-    'clean:\n'
-    '\trm -f $(OBJS)\n'
-)
-open('Makefile', 'w').write(makefile)
-PY
-make -j"$(nproc)"
-make clean
-~~~
-
-源码树、gcc 版本和 jobs 必须在整组实验中保持一致。当前 throughput runner 默认 jobs 来自 multiprocessing.cpu_count()，不一定等于 P_CPUSET 中 CPU 数量；正式跑测前核对 stdout 中的 jobs=，不一致时先修正 runner/记录 Issue，不得把 cpuset 数量误写成 jobs。
+源码树、gcc 版本和 jobs 必须在整组实验中保持一致。`throughput` 的 `jobs` 取 `--cpuset` 内的逻辑 CPU 数（绑 16 核即 `-j16`），不取全机核数；正式跑测前核对 stdout 中的 `jobs=` 与 cpuset 核数一致。
 
 ## 4. P1-0：A3 / D7 真机前置验收
 
@@ -233,13 +200,13 @@ ACE_POLICY_SOCK=/run/ace/policy.sock \
 - L2-bare：P1-0 前置条件满足后执行 1 次 smoke；要求 failed=0、degraded=false。
 - L2-stock：在 openEuler 原生 6.6 验证 E_NOT_SUPPORTED，l2-degraded 正常退出并记录 degraded=true；没有 6.6 环境时由 A 承接。
 
-run_all.sh 每次都会跑 latency、throughput、mixed 三类 workload；当前不支持只选其中一类。
+run_all.sh 一次执行会顺序跑 latency、throughput、mixed 三类 workload，每类各自 `--reps` 轮并产出独立结果目录；当前不支持只选其中一类。
 
 ## 6. 正式性能矩阵（只在 L2-bare）
 
 确认数据机指纹、P-core cpuset、governor、Turbo、Swap、内存余量和散热条件已记录。启动并检查 nginx、Redis；测试期间关闭 IDE、浏览器、VM、Docker build 等其他重负载。
 
-每条命令都执行三类 workload；每个 rep 包含 latency、throughput、mixed。正式轮数为 5。
+每条命令都跑三类 workload，每类各自 `--reps` 轮，产出三个独立结果目录（三目录布局）；不是"每个 rep 跑完整三段"。正式轮数为 5。
 
 ~~~bash
 # A：原生 EEVDF；运行前确认 sched_ext state=disabled
@@ -262,7 +229,7 @@ ACE_POLICY_SOCK=/run/ace/policy.sock \
   --mode real --reps 5 --cpuset "$P_CPUSET"
 ~~~
 
-当前 run_all.sh --adaptive 只检查 Unix socket，不会启动 Agent，也不会自动生成 agent-summary.json。须按 docs/interface.md §6.2 单独运行 Agent，按 methodology v0.3 §8 将每轮摘要放在 run-rep-<N>/agent-summary.json（旧布局：结果目录根部或 run-01/ 仍兼容）。若缺失，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）。正式 adaptive 的 Agent/workload 并行时序和轮次须由团队在 Issue #12 明确；单独 70 窗口 D7 smoke 不等于完整性能矩阵。
+当前 run_all.sh --adaptive 只检查 Unix socket 并聚合已存在的 run-rep-<N>/agent-summary.json，不会启动 Agent，也不会代跑自适应端到端。须按 docs/interface.md v0.6 §6.3 单独运行 Agent 并保留每轮 run-rep-<N>/agent-summary.json（旧布局：结果目录根部或 run-01/ 仍兼容）。若缺失，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；提前停止（windows < requested）的轮次不是完整样本，不得与完整轮次合并统计。自适应端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得按已验收处理；单独 70 窗口 D7 smoke 不等于完整性能矩阵。
 
 ## 7. L3 跨发行版附录（仅 1 workload × 1 次）
 
@@ -328,7 +295,7 @@ PY
 
 1. run_all.sh 的 --profile 取值为 l1 / l2-bare / l2-vm；real 模式下校验与 systemd-detect-virt 一致，不符即 E_PROFILE（退出码 3）。旧值 l3 按 l2-bare 处理并告警，旧值 l2 直接拒绝（退出码 2）。
 2. run_all.sh --adaptive 不启动 Agent；没有 agent-summary.json 时 switch_count/degraded/failed 为 null，reportable/agent_reportable=false。
-3. throughput runner 默认 jobs 来自 multiprocessing.cpu_count()，不保证等于 P_CPUSET 的 CPU 数；正式测试前需核对，必要时先修正代码。
+3. throughput runner 的 jobs 取 `--cpuset` 内的逻辑 CPU 数，与绑定集合一致；正式测试前核对 stdout 中的 `jobs=`，不得沿用全机核数。
 4. mixed runner 实际输出 redis_p50_us，不能将其写作 p99。
 5. 当前 runner 不生成 summary.csv，以 summary.json 和实际生成的 PNG 为准。
 6. 仓库 results/ 当前只有 .gitkeep，尚无已提交的正式实测结果。未跑项目继续标记 BLOCKED。

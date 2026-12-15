@@ -1,8 +1,8 @@
 # eval/ — 评测与数据交付
 
-版本：2026-12-14；依据 `docs/methodology.md` v0.3、`docs/interface.md` v0.5 与 Issue #12。
+版本：2026-12-15；依据 `docs/methodology.md` v0.5、`docs/interface.md` v0.6 与 Issue #12。
 
-本目录负责 workload 执行、原始数据整理、统计汇总和图表生成。性能结论必须来自可追溯的 `measured=true` 原始数据；skeleton 占位数据不得进入报告。
+本目录负责 workload 执行、原始数据整理、统计汇总和图表生成。性能结论必须来自可追溯的 `measured=true` 原始数据；skeleton 占位数据不得进入报告。详细操作步骤见 `eval/README-执行手册.md`。
 
 ## 1. 环境分层与数据边界
 
@@ -19,24 +19,24 @@ L2-bare 的 CPU 拓扑、P-core cpuset、governor、turbo、SwapUsed 和 scx 版
 ## 2. 交付物与实际指标
 
 - `workloads/`：`latency.sh`、`throughput.sh`、`mixed.sh` 及对应 Python runner。
-- `run_all.sh`：统一入口。每个 rep 顺序执行 latency、throughput、mixed；当前没有单 workload 选择参数。
+- `run_all.sh`：统一入口。一次执行顺序跑 latency、throughput、mixed 三类 workload，每类各自 `--reps` 轮并产出独立目录；当前没有单 workload 选择参数。
 - `summarize.py`：生成环境指纹、合并每轮结果、计算 median / IQR。
 - `plots/make_plots.py`：从 `summary.json` 生成图表；非 measured 结果不出图。
-- `README-运行说明.md`：环境准备、测试步骤、证据与验收说明。
+- `README-执行手册.md`：L2-bare 数据机执行步骤；`README-运行说明.md`：P1-0/D7/附录回执模板。
 
 | workload | 实现 | 当前代码实际输出 |
 | --- | --- | --- |
 | latency | nginx + wrk2（默认 2500 rps、8 threads、64 connections） | `p50_us`、`p99_us`、`p999_us`、`timeout_rate`、`requests` |
-| throughput | 固定源码树 make 并行编译 | `duration_s`、`cpu_util`、`jobs` |
+| throughput | 固定 600 文件 C 源码树 `make -j<N>` 并行编译 | `duration_s`、`cpu_util`、`cpu_util_scope`、`cpu_busy_cores`、`cpuset_cores`、`total_cores`、`jobs` |
 | mixed | sysbench CPU + redis-benchmark | `redis_p50_us`、`throughput_eps`、`ctx_switch_count` |
 
-注意：mixed runner 当前输出 `redis_p50_us`，不是 p99，不得把 p50 写成 p99。throughput runner 默认 jobs 来自 Python 可见 CPU 数，正式采集前须核对它与固定的 P-core 并行度是否一致；不一致时先修正 runner 并重跑。
+注意：mixed runner 输出 `redis_p50_us`，不是 p99。throughput 的 `jobs` 取 `--cpuset` 内的逻辑 CPU 数，不再取全机 CPU 数；`cpu_util` 为 **system-wide** 口径（分母 `/proc/stat` 全系统），`cpu_util_scope` 标记为 `system-wide`。
 
 ## 3. 统一入口与参数
 
 ~~~bash
 ./eval/run_all.sh \
-  --profile l2 \
+  --profile l2-bare \
   --baseline a \
   --mode real \
   --reps 5 \
@@ -45,34 +45,33 @@ L2-bare 的 CPU 拓扑、P-core cpuset、governor、turbo、SwapUsed 和 scx 版
 
 | 参数 | 含义 |
 | --- | --- |
-| `--profile l1/l2/l3` | 结果元数据标签；l2 可用于 L2-bare 或 L2-vm，实际环境类型须另行记录 |
+| `--profile l1/l2-bare/l2-vm` | 环境标签；旧值 `l3` 归一为 `l2-bare` 并告警，旧值 `l2` 拒绝（退出码 2）；real 模式下校验与本机形态一致 |
 | `--baseline a/b/c` | A=原生 EEVDF；B=固定 scx_rusty；C=openEuler 6.6 原生 EEVDF |
-| `--adaptive` | 检查 policy_service socket 并读取 Agent 摘要；不会自行启动 Agent |
-| `--reps N` | 重复轮数；正式矩阵为 5 |
+| `--adaptive` | 检查 policy_service socket 并聚合已存在的 `run-rep-*` 摘要；不会自行启动 Agent |
+| `--reps N` | 每个 workload 的重复轮数；正式矩阵为 5 |
 | `--mode skeleton/real` | skeleton 生成占位数据；real 才执行负载 |
 | `--cpuset LIST` | 现场确认的绑核集合；正式测试必须显式传入 |
-| `--duration SEC` / `--warmup SEC` | 稳态时长默认 60 秒、预热默认 10 秒 |
+| `--duration SEC` / `--warmup SEC` | 连续型负载 60 s 稳态 + 10 s 预热（仅首轮）；throughput 按批次完成计时，不使用 `--duration` |
 
-每个 rep 都执行三类 workload。脚本不会自动启动 nginx、Redis、scheduler 或 Agent，必须按运行说明预先准备。
+脚本不会自动启动 nginx、Redis、scheduler 或 Agent，必须按执行手册预先准备。
 
-## 4. 结果目录
+## 4. 结果目录（三目录布局）
 
 ~~~text
-results/<YYYYMMDD>-<profile>-b<baseline>-<timestamp>/
+results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 ├── env-fingerprint.json
-├── parts/rep-<N>-{latency,throughput,mixed}.json
+├── parts/rep-<N>.json
 ├── raw/rep-<N>.json
 ├── summary.json
-├── latency.png
-├── throughput.png
-└── switch.png
+└── run-rep-<N>/             仅 adaptive：{decisions.jsonl, agent-summary.json}
 ~~~
 
-- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset 等。
-- `parts/`：每轮每个 workload 的原始结果；`raw/rep-N.json`：该轮三类负载的合并结果。
-- `summary.json`：测量状态、预期/实际轮数、各指标 median / IQR、固定变量状态和自适应摘要字段。
+- 一次 `run_all.sh` 产出三个目录（latency / throughput / mixed 各一个）。
+- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset、build_tree 等。
+- `parts/rep-<N>.json`：该轮该 workload 的原始结果；`raw/rep-<N>.json`：merge 后结果。
+- `summary.json`：测量状态、预期/实际轮数、各指标 median / IQR、`metric_labels`、固定变量状态和自适应摘要字段。
+- 图表由 `plots/make_plots.py` 生成，不默认落在结果目录。
 - 当前 runner 不生成 `summary.csv`。
-- fingerprint schema 不自动区分 L2-bare 与 L2-vm；必须在 Issue #12 或结果回执中另记环境类型。
 
 ## 5. 数据真实性与验收
 
@@ -81,8 +80,8 @@ results/<YYYYMMDD>-<profile>-b<baseline>-<timestamp>/
 3. 正式五轮须核对 `reps_found == reps_expected == 5`，且结果目录包含 fingerprint、raw、summary。
 4. 同时核对 `status=measured`、`measured=true`、`fixed_vars.applied`，并复核 kernel、distro、cpuset、governor、turbo。
 5. 自适应的 switch_count、degradation_rate、degraded、failed 只从 `agent-summary.json` 读取；缺失时为 null，不得推算。
-6. `run_all.sh --adaptive` 只检查 `/run/ace/policy.sock`，不会启动 Agent。须按 `docs/interface.md` §6.2 单独运行 Agent，并把摘要放在本次结果目录根部或 `run-01/`。
-7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`validate decisions` 退出码为 0；rollbacks 大于 0 时需说明。
+6. `run_all.sh --adaptive` 只检查 `/run/ace/policy.sock` 并聚合已有 `run-rep-<N>/agent-summary.json`；它不启动 Agent，也不代跑自适应端到端。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得按已验收处理。
+7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`validate decisions` 退出码为 0；rollbacks 大于 0 时需说明；提前停止（`windows < requested`）的轮次不得与完整轮次合并统计。
 8. 所有项目记录 PASS / FAIL / BLOCKED、命令、关键输出和日志路径。未执行项写 BLOCKED。
 
 ## 6. 三基线与角色
@@ -98,8 +97,8 @@ results/<YYYYMMDD>-<profile>-b<baseline>-<timestamp>/
 
 Agent 运行摘要采用 `docs/interface.md` schema 0.2。汇总时保留 `data_quality.verdict`、
 `data_quality.reasons` 与 `data_quality.reportable`；旧 schema 0.1 或缺少
-`data_quality` 的摘要不得当作完整样本。当前 `summarize.py` 兼容结果目录根部与
-`run-01/agent-summary.json` 两种旧布局；每个 workload 独立启停 Agent 的生命周期接线
+`data_quality` 的摘要不得当作完整样本。`summarize.py` 兼容每轮 `run-rep-<N>/agent-summary.json`
+与旧布局（结果目录根部、`run-01/`）；每个 workload 独立启停 Agent 的生命周期接线
 由 Issue #20 跟进，完成前不得声称 harness 已实现该能力。
 
 仓库 `results/` 当前只有 `.gitkeep`，尚无已提交的正式测量结果；不得据此声称性能矩阵已完成。
