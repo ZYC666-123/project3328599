@@ -27,7 +27,11 @@ jobs:
           path: scx-source
           fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y meson ninja-build clang llvm libelf-dev libzstd-dev zlib1g-dev libcap-dev libbfd-dev jq
-      - run: make -C kernel/scx_ace SCX_SRC="$GITHUB_WORKSPACE/scx-source"
+      - name: Build and verify scheduler package
+        run: |
+          bash kernel/scx_ace/package.sh "$GITHUB_WORKSPACE/scx-source" "$RUNNER_TEMP/ace-package"
+          (cd "$RUNNER_TEMP/ace-package" && sha256sum -c SHA256SUMS)
+          grep -Fx "project_commit=$(git rev-parse HEAD)" "$RUNNER_TEMP/ace-package/manifest.txt"
       - run: |
           kernel/scx_ace/scx_ace --help
           rc=0
@@ -40,6 +44,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check bare-metal acceptance tools
+        run: |
+          bash -n kernel/scx_ace/package.sh
+          python kernel/scx_ace/acceptance.py --help
+          output="$RUNNER_TEMP/ace-unprivileged"
+          if python kernel/scx_ace/acceptance.py --cpuset 0 --scx-bin /unused --package /unused --output "$output"; then exit 1; fi
+          jq -e '.status == "BLOCKED" and .step == "preflight"' "$output/result.json"
       - name: Compile policy service
         run: python -m compileall -q kernel/policy_service
       - name: D7 fake-sysfs tests (no privileged kernel operations)
