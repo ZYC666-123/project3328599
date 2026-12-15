@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 共享环境探测与运行辅助，被三套 workload 脚本 source。
-# 依据: 团队仓 docs/methodology.md v0.1 第 5 节固定变量。
+# 依据: 团队仓 docs/methodology.md §5 固定变量（只引章节号，版本号随团队升版变化，不写死）。
 
 # 依赖检查: 缺失即失败退出，不降级、不伪造数据。
 # 用法: require_cmd nginx wrk2
@@ -18,22 +18,10 @@ require_cmd() {
   return 0
 }
 
-# 绑核集合: 由 run_all.sh 通过 --cpuset 传入；缺省时退回全部逻辑 CPU。
-# 禁止在此写死 0-15 —— 各机器核数不同（L3 数据机 32 逻辑 CPU，L2 虚机 8）。
-resolve_cpuset() {
-  local requested="${1:-}"
-  if [[ -n "$requested" ]]; then
-    echo "$requested"
-    return 0
-  fi
-  local n
-  n="$(nproc 2>/dev/null || echo 1)"
-  if [[ "$n" -le 1 ]]; then
-    echo "0"
-  else
-    echo "0-$((n - 1))"
-  fi
-}
+# 绑核集合: 唯一决定权在 eval/run_all.sh（拓扑探测 P 核全集后经 --cpuset 下发）。
+# 本文件**不提供**缺省兜底：三个 workload 脚本把 --cpuset 原样透传，空串即"不绑核"。
+# 曾有一个 resolve_cpuset() 在缺省时返回 0-(nproc-1)，与 run_all.sh 的探测重复且会绑进 E 核，
+# 已删除——同一个决策只留一份实现，避免改一处漏一处。
 
 # 记录 package 温度（散热降频是 60s 稳态的已知干扰项）。
 # 无 sensors 时返回空字符串，不视为失败。

@@ -3,12 +3,26 @@
 
 流程:
   1. 确认 sysbench 与 redis-benchmark 可用，redis-server 在监听
-  2. 预热 warmup 秒（sysbench 跑一遍丢弃）
-  3. 正式: sysbench CPU 与 redis-benchmark 同时运行 duration 秒
-  4. 汇总 redis 的 p99、吞吐（eps），以及整段期间的上下文切换增量
+  2. 预热 warmup 秒（sysbench 单独跑一遍丢弃；**redis 无预热**）
+  3. 正式: 两者同时启动。sysbench 跑满 duration 秒；redis-benchmark 由 -n 决定何时结束
+  4. 汇总 redis **GET** 的 p50 与 eps，以及从 start 到 sysbench 结束的上下文切换增量
   5. stdout 最后一行输出 JSON 指标
 
-依据: docs/methodology.md v0.1 第 4 节 "sysbench cpu + redis-benchmark 并发"。
+窗口（三个，互不相等，报告里必须分开写）:
+  T_sb  = duration              sysbench --time 决定，约 60 s
+  T_r   = 2e6 / redis_rps        -n 1000000 且 -t set,get，每个测试项各 1M 次，合计 2M
+  重叠段 = min(T_sb, T_r)        只有这一段两个负载同时在跑
+
+`ctx_switch_count` 覆盖整个 T_sb，其中 T_sb - T_r 段是 sysbench 单负载；
+redis 退出那一刻没有 ctxt 采样点（只有 start 与 sysbench 结束两处），
+所以"重叠段的 ctxt 增量"拿不到，事后也无法从单个总数里拆出来。
+
+T_r 是 redis 吞吐的函数，也就是被测调度器的函数：调度器更差 -> rps 更低 -> T_r 更长
+-> ctx 里双负载段占比变大。因此 A/B 的 ctx_switch_count 之差混入了构成比例差异，
+该字段只能作趋势参考，不能当"混合负载干扰代价"的精确度量。
+是否改为固定窗口（redis 循环跑满 duration）需与团队定口径，见 docs/待沟通清单.md。
+
+依据: docs/methodology.md §4 "sysbench cpu + redis-benchmark 并发"。
 """
 
 import argparse
@@ -46,27 +60,27 @@ def check_redis(host="127.0.0.1", port=6379, timeout=3):
 
 
 def parse_redis_bench(stdout):
-    """解析 redis-benchmark -q 输出。
+    """解析 redis-benchmark -q 输出，按测试项名分别取值。
 
-    实际格式（7.x，一行一个测试项，进度行用 \\r 刷新）:
-        GET: rps=0.0 (overall: -nan) avg_msec=-nan (overall: -nan)
-        GET: 68181.82 requests per second, p50=0.095 msec
-        SET: 65432.10 requests per second, p50=0.101 msec
+    真实格式（官方文档 7.x，-q 每个测试项打印一行，SET 先于 GET）:
+        SET: 180180.17 requests per second, p50=0.143 msec
+        GET: 175438.60 requests per second, p50=0.152 msec
 
-    只采纳「最终汇总行」（含 requests per second 且 p50 有效）。
+    返回 {"set": (p50_ms, eps) | None, "get": (p50_ms, eps) | None}。
+
+    **不按行序猜**。原实现是"取最后一条匹配行"，依赖 GET 恰好排在后面；
+    一旦 GET 行缺失、或某版本把 p50 打成 -nan 使正则不匹配，就会静默把 SET 的
+    数值当成 GET 记录，而字段名不变 —— 属于事后无法发现的错标。
+    现在按前缀区分，调用方要求 GET 必须存在，缺失即 E_PARSE。
     """
-    eps = None
-    p50_ms = None
-
+    out = {"set": None, "get": None}
     for raw in stdout.replace("\r", "\n").splitlines():
         line = raw.strip()
-        m = re.search(r"([\d.]+)\s+requests per second,\s*p50=([\d.]+)\s*msec", line)
+        m = re.match(r"^(SET|GET):\s*([\d.]+)\s+requests per second,\s*p50=([\d.]+)\s*msec\s*$", line)
         if m:
-            # set 与 get 交替出现，取最后一次（GET 通常在后）
-            eps = float(m.group(1))
-            p50_ms = float(m.group(2))
-
-    return p50_ms, eps
+            # group(1)=测试项名, group(2)=eps, group(3)=p50(ms)
+            out[m.group(1).lower()] = (float(m.group(3)), float(m.group(2)))
+    return out
 
 
 def main():
@@ -107,15 +121,26 @@ def main():
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
 
+    rb_t0 = time.monotonic()
     try:
         rb_out, rb_err = rb.communicate(timeout=args.duration + 120)
     except subprocess.TimeoutExpired:
         rb.kill()
         rb_out, rb_err = rb.communicate()
         sys.stderr.write("redis-benchmark timed out, killed\n")
+    # redis-benchmark 的时长由 -n 决定，与 --duration 无关；它几乎总是早于 sysbench 结束。
+    # 记录真实时长，报告才能如实写明"并发窗口"有多长，而不是默认两者都跑满 duration。
+    # 注意: -n 是**每个测试项**的请求数，-t set,get 两项 => 合计 2e6 次，
+    # 因此 T_r = 2e6 / redis_rps，随机器与调度器变化（区间估计见 README §5）。
+    rb_elapsed = time.monotonic() - rb_t0
 
+    # sysbench 自带 --time=args.duration，正好跑满 duration 秒。这里若用固定的
+    # timeout=60，当 redis-benchmark 结束得早（团队早前记录约 8s，本仓未复现）时，
+    # 等待窗口只剩 52s 左右，理论上够用但边界很窄；机器更快时 redis 结束得更早，
+    # 窗口逼近 60s，一旦超时就会 kill sysbench，returncode 变成 -9，被下面判成
+    # E_SYSBENCH，整轮 mixed 白跑。留足余量：duration + 60。
     try:
-        sb_out, sb_err = sb.communicate(timeout=60)
+        sb_out, sb_err = sb.communicate(timeout=args.duration + 60)
     except subprocess.TimeoutExpired:
         sb.kill()
         sb_out, sb_err = sb.communicate()
@@ -130,18 +155,32 @@ def main():
         sys.stderr.write(sb_err[-1200:])
         return fail("E_SYSBENCH: rc=%d" % sb.returncode, 5)
 
-    p50_ms, eps = parse_redis_bench(rb_out)
-    if p50_ms is None or eps is None:
+    parsed = parse_redis_bench(rb_out)
+    get_item = parsed["get"]
+    set_item = parsed["set"]
+    if get_item is None:
         sys.stderr.write(rb_out[-2000:])
-        return fail("E_PARSE: cannot parse redis-benchmark output", 6)
+        detail = "只解析到 SET 行" if set_item else "未解析到任何测试项"
+        return fail("E_PARSE: no GET line in redis-benchmark output (%s); "
+                    "redis_p50_us/throughput_eps are defined as GET values, "
+                    "check redis-benchmark version and -t argument" % detail, 6)
+    p50_ms, eps = get_item
+    # SET 的数值不进入指标，但打出来供交叉核对：若 SET 与 GET 差异异常，
+    # 说明 redis 侧写入路径才是瓶颈，报告里不能只写 GET。
+    if set_item is not None:
+        sys.stderr.write("redis-benchmark SET: eps=%.2f p50=%.3f ms (not a metric, cross-check only)\n"
+                         % (set_item[1], set_item[0]))
+    else:
+        sys.stderr.write("redis-benchmark: no SET line parsed (is 'set' in -t?)\n")
 
     metrics = {
-        # redis-benchmark -q 只提供 p50，不提供 p99；
-        # 字段名如实标为 p50，不用 p50 冒充 p99。
+        # redis-benchmark -q 只提供 p50，不提供 p99；字段名如实标为 p50，不用 p50 冒充 p99。
+        # 且只记录 **GET**（-t set,get 里 SET 那 1M 次不进入指标，原因见 §5 口径说明）。
         "redis_p50_us": round(p50_ms * 1000.0, 2),
         "throughput_eps": round(eps, 2),
         "ctx_switch_count": int(ctxt1 - ctxt0),
         "elapsed_s": round(elapsed, 2),
+        "redis_elapsed_s": round(rb_elapsed, 2),
     }
     print(json.dumps(metrics, ensure_ascii=False, sort_keys=True))
     return 0
