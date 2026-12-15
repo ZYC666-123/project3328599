@@ -129,6 +129,10 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.policy_map["latency"], "scx_ace")
         self.assertEqual(config.policy_map["throughput"], "scx_rusty")
 
+    def test_incomplete_policy_map_is_rejected_early(self) -> None:
+        with self.assertRaises(ValueError):
+            RouterConfig(policy_map={"latency": "scx_lavd"})
+
 
 if __name__ == "__main__":
     unittest.main()

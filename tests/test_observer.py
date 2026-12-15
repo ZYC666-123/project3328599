@@ -77,6 +77,20 @@ class TestJsonlObserver(unittest.TestCase):
             self.assertEqual(diagnostics["invalid_records"], 0)
             self.assertEqual(diagnostics["skipped_records"], 5)
 
+    def test_missing_fields_in_latest_line_are_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(line(2000) + b'{"ts": 3000}\n')
+            observer = JsonlObserver(path)
+
+            result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 2000)
+            diagnostics = observer.diagnostics()
+            self.assertEqual(diagnostics["invalid_records"], 1)
+            self.assertEqual(diagnostics["skipped_records"], 0)
+
     def test_backlog_and_newer_bad_lines_are_counted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "observations.jsonl"
@@ -135,6 +149,61 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
             self.assertIsNotNone(result)
             self.assertEqual(result.ts, 4000)
+
+    def test_same_size_rewrite_is_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(line(2000))
+            observer = JsonlObserver(path)
+            self.assertEqual(observer.next_observation().ts, 2000)
+
+            replacement = line(3000)
+            self.assertEqual(len(replacement), len(line(2000)))
+            path.write_bytes(replacement)
+            result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 3000)
+            self.assertEqual(observer.diagnostics()["truncations"], 1)
+
+    def test_larger_rewrite_does_not_skip_new_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            path.write_bytes(line(2000))
+            observer = JsonlObserver(path)
+            self.assertEqual(observer.next_observation().ts, 2000)
+
+            path.write_bytes(line(3000) + line(4000))
+            result = observer.next_observation()
+
+            self.assertIsNotNone(result)
+            self.assertEqual(result.ts, 4000)
+            self.assertEqual(observer.diagnostics()["truncations"], 1)
+
+    def test_non_finite_records_are_invalid_not_fatal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.jsonl"
+            bad_ts = json.loads(line(2000))
+            bad_ts["ts"] = float("inf")
+            path.write_text(json.dumps(bad_ts) + "\n", encoding="utf-8")
+            observer = JsonlObserver(path)
+
+            self.assertIsNone(observer.next_observation())
+            self.assertEqual(observer.diagnostics()["invalid_records"], 1)
+
+            bad_util = json.loads(line(3000))
+            bad_util["util"] = float("nan")
+            path.write_text(json.dumps(bad_util) + "\n", encoding="utf-8")
+            observer = JsonlObserver(path)
+
+            self.assertIsNone(observer.next_observation())
+            self.assertEqual(observer.diagnostics()["invalid_records"], 1)
+
+    def test_observation_rejects_non_finite_metric(self) -> None:
+        with self.assertRaises(ValueError):
+            Observation(ts=1, util=float("nan"))
+        with self.assertRaises(ValueError):
+            Observation(ts=1, nr_running=float("inf"))
 
 
 class TestJsonlObserverBackpressure(unittest.TestCase):

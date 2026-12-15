@@ -86,6 +86,12 @@ class TestVerification(unittest.TestCase):
         self.assertEqual(result.score, 0.5)
         self.assertEqual(result.checks[0]["improvement_pct"], 5.0)
 
+    def test_zero_baseline_improvement_branches(self) -> None:
+        self.assertEqual(Verifier._improvement("runq_p99_us", 0.0, 0.0), 0.0)
+        self.assertEqual(Verifier._improvement("runq_p99_us", 0.0, 10.0), -1.0)
+        self.assertEqual(Verifier._improvement("util", 0.0, 0.0), 0.0)
+        self.assertEqual(Verifier._improvement("util", 0.0, 0.1), 1.0)
+
     def test_latency_regression_fails(self) -> None:
         v = verifier()
         pending = v.start(

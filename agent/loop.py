@@ -38,6 +38,7 @@ class LoopStats:
     empty_windows: int = 0
     observation_errors: int = 0
     status_errors: int = 0
+    log_errors: int = 0
     switching_windows: int = 0
     degraded_windows: int = 0
     first_ts: int | None = None
@@ -74,10 +75,26 @@ class AgentLoop:
         self._pending_learning: tuple[LoadClass, str, str | None] | None = None
         self._reload_loader = reload_loader
         self._reload_requested = False
+        self._stop_requested = False
+        self._stop_reason: str | None = None
 
     def request_reload(self) -> None:
         """Ask the loop to re-read routing settings at the next window boundary."""
         self._reload_requested = True
+
+    def request_stop(self, reason: str = "requested") -> None:
+        """Ask the loop to stop at the next window boundary."""
+        if not self._stop_requested:
+            self._stop_reason = reason
+        self._stop_requested = True
+
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_requested
+
+    @property
+    def stop_reason(self) -> str | None:
+        return self._stop_reason
 
     def _maybe_reload(self) -> None:
         if not self._reload_requested:
@@ -119,7 +136,7 @@ class AgentLoop:
         stats = LoopStats(requested_windows=steps)
         degraded = False
 
-        while steps is None or stats.windows < steps:
+        while (steps is None or stats.windows < steps) and not self._stop_requested:
             self._maybe_reload()
             stats.windows += 1
             try:
@@ -204,7 +221,7 @@ class AgentLoop:
 
             noop = result.ok and status.ops == decision.policy
             stats.decisions += 1
-            self.log.append(
+            self._append_log(
                 {
                     "ts": observation.ts,
                     "trigger": "router",
@@ -227,7 +244,8 @@ class AgentLoop:
                     "fallback": status.fallback,
                     "degraded": degraded,
                     "features": observation.to_dict(),
-                }
+                },
+                stats,
             )
 
             if result.ok:
@@ -306,7 +324,7 @@ class AgentLoop:
         stats.rollbacks += 1
         result = self._restore_policy(pending.from_policy)
         self.router.rollback(observation.ts)
-        self.log.append(
+        self._append_log(
             {
                 "ts": observation.ts,
                 "trigger": "rollback",
@@ -327,7 +345,8 @@ class AgentLoop:
                 "degraded": False,
                 "verification": verification.to_dict(),
                 "features": observation.to_dict(),
-            }
+            },
+            stats,
         )
 
         target = pending.from_policy or "eevdf"
@@ -422,7 +441,7 @@ class AgentLoop:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
-        self.log.append(
+        self._append_log(
             self._event_record(
                 observation,
                 trigger,
@@ -430,7 +449,8 @@ class AgentLoop:
                 reason,
                 from_class=previous_class,
                 degradation=outcome,
-            )
+            ),
+            stats,
         )
         detail = (
             "applied"
@@ -467,6 +487,13 @@ class AgentLoop:
             "degradation": degradation,
             "features": observation.to_dict(),
         }
+
+    def _append_log(self, record: dict, stats: LoopStats) -> None:
+        try:
+            self.log.append(record)
+        except OSError as exc:
+            stats.log_errors += 1
+            self._say(f"decision log unavailable: {exc}")
 
     def _say(self, message: str) -> None:
         if self.echo:

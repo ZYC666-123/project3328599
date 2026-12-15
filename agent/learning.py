@@ -108,8 +108,7 @@ class ContextualBandit:
                 names.append(name)
         if available is not None:
             allowed = set(available)
-            filtered = [name for name in names if name in allowed]
-            names = filtered or [default]
+            names = [name for name in names if name in allowed]
         return names
 
     def select(
@@ -120,6 +119,10 @@ class ContextualBandit:
         available: Iterable[str] | None = None,
     ) -> str:
         names = self.candidates(load_class, default, available)
+        if not names:
+            raise ValueError(
+                f"no available learning candidate for {load_class!r}"
+            )
         if not self.enabled or len(names) == 1:
             return names[0]
 
@@ -214,8 +217,12 @@ class ContextualBandit:
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             self.last_error = f"cannot load learning state: {exc}"
+            return
+
+        if not isinstance(data, dict):
+            self.last_error = "cannot load learning state: root must be a JSON object"
             return
 
         contexts = data.get("contexts")

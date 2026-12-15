@@ -139,6 +139,29 @@ class TestLoopVerification(unittest.TestCase):
             triggers = [record["trigger"] for record in read_decisions(log.path)]
             self.assertEqual(triggers, ["router", "rollback", "degraded"])
 
+    def test_rollback_without_initial_policy_unloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            observations = [
+                obs(1000),
+                obs(2000),
+                obs(3000),
+                obs(4000, p99=9000),
+                obs(5000, p99=9000),
+                obs(6000, p99=9000),
+            ]
+            backend = RecordingBackend()
+            backend.ops = None
+            _, stats, log = run_loop(tmp, backend, observations)
+
+            self.assertEqual(stats.rollbacks, 1)
+            self.assertEqual(stats.failed, 0)
+            self.assertEqual(backend.applies, ["scx_lavd"])
+            self.assertEqual(backend.unloads, 1)
+            rollback = list(read_decisions(log.path))[1]
+            self.assertEqual(rollback["trigger"], "rollback")
+            self.assertIsNone(rollback["policy_to"])
+            self.assertTrue(rollback["apply"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

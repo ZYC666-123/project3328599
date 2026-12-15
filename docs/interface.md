@@ -1,10 +1,11 @@
 # 联调接口契约（INTERFACE）
 
-版本：v0.5 · 2026-12-14 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
+版本：v0.6 · 2026-12-14 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
 （新增 `rollback` trigger 与运行摘要 `rollbacks` 字段）；v0.3 明确同策略 no-op 不计入
 成功切换，并新增可选的 `noops` / `learning_updates` 摘要字段；v0.4 为 `verification`
 增加可选 `score`，并支持 `learning.reward_mode=binary|graded`；v0.5 将运行摘要升为
-schema `0.2`，新增 `data_quality` 数据可信度块。均为向后兼容增量。
+schema `0.2`，新增 `data_quality` 数据可信度块；v0.6 明确 SIGTERM/SIGINT 优雅停止、
+默认摘要路径与退出码。均为向后兼容增量。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
 
@@ -226,6 +227,8 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
   `learning.reward_mode`；只影响 B 侧决策日志与学习奖励，A 的 wire 协议无需改动。
 - `v0.5`：2026-12-14 运行摘要升为 schema `0.2`，新增 `data_quality` 与观测源诊断；
   旧 schema `0.1` 字段全部保留，A 的 wire 协议无需改动。
+- `v0.6`：2026-12-14 明确 `SIGTERM` / `SIGINT` 在窗口边界优雅停止、`--log` 时默认
+  同目录写 `agent-summary.json`，并固定退出码语义；不新增摘要字段，A 无需改动。
 - 每周最多冻结一次版本号（v0.2、v0.3…），变更走 PR，向后兼容一个版本。
 - 任一方改字段必须同步改 `tests/contract/`；契约测试不绿，A 的 loader 不算“做完”。
 
@@ -310,7 +313,9 @@ python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
 
 - `started_ts` / `finished_ts`：真实时间 epoch 毫秒，用于和 workload 时间轴对齐；
 - `duration_ms`：Agent 进程内单调时钟耗时，不受系统时间调整影响；
-- `windows`：循环尝试次数，包含空读/读失败/切换丢弃窗口；`--steps N` 时恒为 `N`；
+- `windows`：循环尝试次数，包含空读/读失败/切换丢弃窗口；`--steps N` 且未被信号
+  提前停止时恒为 `N`；提前停止时可能小于 `N`，以 `data_quality.reportable` 和实际
+  窗口数判断是否完整；
 - `decisions` / `applied` / `failed`：路由决策数、成功**实际切换**数、失败数；
   同策略幂等 apply 不计入 `applied`，只计入 `noops`；
 - `rollbacks`：切换后验效失败并自动恢复上一策略的次数；大于 0 时需在报告中说明，
@@ -363,6 +368,31 @@ python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
 C 侧判断运行是否可入报告：`data_quality.reportable=true`，同时决策日志
 `validate decisions` 退出码为 `0`。schema `0.1` 的旧摘要没有 `data_quality`，
 不得按新规则判定为完整；需要补跑或人工核对，不能静默当作合格样本。
+
+### 6.3 优雅停止与每轮摘要路径（C 用）
+
+harness 每轮固定目录布局，摘要与决策日志始终同目录同名：
+
+```text
+results/run-01/decisions.jsonl
+results/run-01/agent-summary.json
+```
+
+`--summary-json` 可省略：只要传了 `--log`，Agent 就默认写
+`<log 同目录>/agent-summary.json`。显式 `--summary-json` 优先。因此建议 C 每轮只
+传 `--log results/run-XX/decisions.jsonl`，不要再手拼摘要路径。
+
+停止语义：
+
+- 收到 `SIGTERM` / `SIGINT` 后不立即杀进程，而是等当前 1 s 窗口处理完，
+  在下一个窗口边界退出，并照常写摘要与决策日志；
+- 摘要不记录停止信号；用 `windows < requested_windows`（或
+  `data_quality.requested_windows` > 实际 `windows`）识别提前停止；
+- 提前停止的一轮**不是完整样本**：即使 `reportable=true`，也不得与完整
+  `--steps N` 的轮次合并统计，需在报告中单列；
+- 退出码：`SIGTERM` 优雅停止返回 `0`；`SIGINT` 返回 `130`；正常跑完或
+  `request_stop()` 返回 `0`。harness `wait` 时对 `130` 要单独处理，不能当作崩溃；
+- 信号到达前已经完成的窗口仍然有效，决策日志不需要截断。
 
 ## 7. 联调节奏
 

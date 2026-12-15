@@ -31,6 +31,7 @@ from .summary import (
     SCHEMA_VERSION as SUMMARY_SCHEMA_VERSION,
     build_data_quality,
     observer_diagnostics,
+    summary_path_for_log,
 )
 from .tools import TOOL_GROUPS, ToolContext, ToolError, default_registry
 from .validation import validate_decisions, validate_observations
@@ -49,7 +50,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--interval", type=float, help="seconds between windows (default from profile)")
     run.add_argument("--log", help="override decisions.jsonl path")
-    run.add_argument("--summary-json", help="write a machine-readable run summary here")
+    run.add_argument(
+        "--summary-json",
+        help="write a machine-readable run summary here "
+        "(default: agent-summary.json beside --log)",
+    )
     run.add_argument("--backend", help="override backend spec: mock | unix:///path | http://host:port")
     run.add_argument("--quiet", action="store_true")
 
@@ -136,6 +141,37 @@ def _restore_reload_handler(previous) -> None:
         pass
 
 
+def _install_stop_handlers(loop: AgentLoop) -> dict:
+    """Turn SIGTERM/SIGINT into a loop stop request; return previous handlers."""
+
+    def handler(signum, _frame) -> None:
+        try:
+            name = signal.Signals(signum).name
+        except ValueError:
+            name = str(signum)
+        loop.request_stop(name)
+
+    previous: dict = {}
+    for name in ("SIGTERM", "SIGINT"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        try:
+            previous[signum] = signal.getsignal(signum)
+            signal.signal(signum, handler)
+        except (ValueError, OSError):
+            previous.pop(signum, None)
+    return previous
+
+
+def _restore_stop_handlers(previous: dict) -> None:
+    for signum, handler in previous.items():
+        try:
+            signal.signal(signum, handler)
+        except (ValueError, OSError):
+            pass
+
+
 def _load_reload_settings(profile_path: str):
     """Re-read the profile and return the settings the loop can swap in-place."""
     fresh = load_profile(profile_path)
@@ -178,15 +214,21 @@ def _cmd_run(args) -> int:
     )
     started_ts = time.time_ns() // 1_000_000
     started_mono = time.monotonic()
-    previous_handler = _install_reload_handler(loop)
+    previous_reload = _install_reload_handler(loop)
+    previous_stop = _install_stop_handlers(loop)
     try:
         stats = loop.run(steps=args.steps, interval_s=args.interval)
     finally:
-        _restore_reload_handler(previous_handler)
+        _restore_stop_handlers(previous_stop)
+        _restore_reload_handler(previous_reload)
     finished_ts = time.time_ns() // 1_000_000
     duration_ms = int((time.monotonic() - started_mono) * 1000)
 
-    if args.summary_json:
+    summary_target = args.summary_json
+    if summary_target is None and args.log:
+        summary_target = str(summary_path_for_log(log_path))
+
+    if summary_target:
         backend_config = profile.get("backend") or {}
         observer_config = profile.get("observer") or {}
         quality = build_data_quality(stats, observer_diagnostics(observer))
@@ -209,7 +251,7 @@ def _cmd_run(args) -> int:
             "degraded": stats.degraded,
             "data_quality": quality,
         }
-        summary_path = Path(args.summary_json)
+        summary_path = Path(summary_target)
         try:
             summary_path.parent.mkdir(parents=True, exist_ok=True)
             summary_path.write_text(
@@ -226,6 +268,11 @@ def _cmd_run(args) -> int:
         f"rollbacks={stats.rollbacks} noops={stats.noops} "
         f"learning_updates={stats.learning_updates} degraded={stats.degraded}"
     )
+    if loop.stop_requested:
+        reason = loop.stop_reason or "requested"
+        print(f"agentctl: stopped by {reason}", file=sys.stderr)
+        if reason == "SIGINT":
+            return 130
     return 0
 
 
