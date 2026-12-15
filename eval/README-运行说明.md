@@ -243,13 +243,13 @@ run_all.sh 每次都会跑 latency、throughput、mixed 三类 workload；当前
 
 ~~~bash
 # A：原生 EEVDF；运行前确认 sched_ext state=disabled
-./eval/run_all.sh --profile l2 --baseline a --mode real --reps 5 --cpuset "$P_CPUSET"
+./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 --cpuset "$P_CPUSET"
 
 # B：固定 scx_rusty；按 kernel/policy_service/D7.md 加载并保持不切换
-./eval/run_all.sh --profile l2 --baseline b --mode real --reps 5 --cpuset "$P_CPUSET"
+./eval/run_all.sh --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET"
 
 # C：仅在 L2-stock（openEuler 原生 6.6）执行，作兼容性对照
-./eval/run_all.sh --profile l2 --baseline c --mode real --reps 5 --cpuset "$P_CPUSET"
+./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET"
 ~~~
 
 B 结束后按 D7 文档卸载本服务启动的 scheduler。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6。
@@ -258,25 +258,25 @@ B 结束后按 D7 文档卸载本服务启动的 scheduler。C 必须在 6.6 环
 
 ~~~bash
 ACE_POLICY_SOCK=/run/ace/policy.sock \
-  ./eval/run_all.sh --profile l2 --baseline b --adaptive \
+  ./eval/run_all.sh --profile l2-bare --baseline b --adaptive \
   --mode real --reps 5 --cpuset "$P_CPUSET"
 ~~~
 
-当前 run_all.sh --adaptive 只检查 Unix socket，不会启动 Agent，也不会自动生成 agent-summary.json。须按 docs/interface.md §6.2 单独运行 Agent，并将摘要放在本次结果目录根部或 run-01/。若缺失，switch_count、degraded、failed 等字段为 null，不能声称自适应指标已验收。正式 adaptive 的 Agent/workload 并行时序和轮次须由团队在 Issue #12 明确；单独 70 窗口 D7 smoke 不等于完整性能矩阵。
+当前 run_all.sh --adaptive 只检查 Unix socket，不会启动 Agent，也不会自动生成 agent-summary.json。须按 docs/interface.md §6.2 单独运行 Agent，按 methodology v0.3 §8 将每轮摘要放在 run-rep-<N>/agent-summary.json（旧布局：结果目录根部或 run-01/ 仍兼容）。若缺失，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）。正式 adaptive 的 Agent/workload 并行时序和轮次须由团队在 Issue #12 明确；单独 70 窗口 D7 smoke 不等于完整性能矩阵。
 
 ## 7. L3 跨发行版附录（仅 1 workload × 1 次）
 
 L3 Ubuntu 只由 B 做一个 workload 的一次 smoke，标注“L3 跨发行版附录”，不跑 45 轮矩阵、不进入主结论。以下以 latency 为例；若团队另行指定 workload，以 Issue #12 为准。
 
 ~~~bash
-SMOKE_DIR="results/l3-smoke-$(date +%Y%m%d-%H%M%S)"
+SMOKE_DIR="results/l2-bare-smoke-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$SMOKE_DIR/parts"
 python3 eval/summarize.py fingerprint \
   --out "$SMOKE_DIR/env-fingerprint.json" \
-  --profile l3 --baseline a --reps 1 --mode real --cpuset "$P_CPUSET"
+  --profile l2-bare --baseline a --reps 1 --mode real --cpuset "$P_CPUSET"
 bash eval/workloads/latency.sh \
   --out "$SMOKE_DIR/parts/rep-1-latency.json" \
-  --rep 1 --profile l3 --baseline a --mode real \
+  --rep 1 --profile l2-bare --baseline a --mode real \
   --duration 60 --warmup 10 --cpuset "$P_CPUSET"
 ~~~
 
@@ -326,8 +326,8 @@ PY
 
 ## 10. 当前已知限制
 
-1. run_all.sh 的 profile 只写入结果元数据，不判断机器究竟是 L2-bare 还是 L2-vm；必须在 Issue/环境说明中另记。
-2. run_all.sh --adaptive 不启动 Agent；没有 agent-summary.json 时自适应摘要字段为 null。
+1. run_all.sh 的 --profile 取值为 l1 / l2-bare / l2-vm；real 模式下校验与 systemd-detect-virt 一致，不符即 E_PROFILE（退出码 3）。旧值 l3 按 l2-bare 处理并告警，旧值 l2 直接拒绝（退出码 2）。
+2. run_all.sh --adaptive 不启动 Agent；没有 agent-summary.json 时 switch_count/degraded/failed 为 null，reportable/agent_reportable=false。
 3. throughput runner 默认 jobs 来自 multiprocessing.cpu_count()，不保证等于 P_CPUSET 的 CPU 数；正式测试前需核对，必要时先修正代码。
 4. mixed runner 实际输出 redis_p50_us，不能将其写作 p99。
 5. 当前 runner 不生成 summary.csv，以 summary.json 和实际生成的 PNG 为准。

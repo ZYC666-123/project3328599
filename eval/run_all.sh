@@ -1,21 +1,35 @@
 #!/usr/bin/env bash
 # 评测唯一入口
-# 依据: eval/README.md 与 docs/methodology.md v0.3；profile 是环境标签，实际环境类型另记
-# 参数: --profile l1|l2|l3 --baseline a|b|c --adaptive --reps 5 --mode skeleton|real
+# 依据: 团队仓 eval/README.md 的参数定义 与 docs/methodology.md 的固定变量（§5）
+# 版本说明: 正文只引用章节号、不写 v0.x。团队 methodology 每次升版都重排章节，
+# 而本地副本的版本号无法实时核实；写死版本号会随团队升版变成错误陈述，
+# 章节号则稳定。目录布局对应 §8，固定变量对应 §5。
+# 参数: --profile l1|l2-bare|l2-vm --baseline a|b|c --adaptive --policy NAME --reps 5
+#       --mode skeleton|real --cpuset LIST --duration SEC --warmup SEC --skip-fixed-vars
+#
+# 结果目录（methodology §8）: results/<date>-<profile>-<workload>-<policy-or-adaptive>/
+#   每个 workload 一个目录，raw/ 放该 workload 的 N 次原始数据；
+#   adaptive 轮次另有 run-rep-<N>/ 放该轮的 decisions.jsonl 与 agent-summary.json。
 #
 # skeleton  只验证参数 / 流程 / 结果目录格式；所有数据 measured=false，不进入报告。
 # real      执行真实负载并采集数据；依赖缺失则失败退出，绝不产出伪数据。
 #
-# 固定变量（methodology v0.3 §5）: governor=performance、turbo=off、P-core cpuset、预热 10s、
-# 稳态 60s。正式测试必须显式传入现场确认的 --cpuset，不要默认使用 nproc 全核。
+# 固定变量（methodology §5）: governor=performance、turbo=off、绑 P 核、预热 10s、
+# 稳态 60s。绑核集合由本机拓扑探测得到（见 --cpuset），既不写死 0-15，也不按 nproc 取全核：
+# 全核会把 E 核一起绑进来，吞吐与延迟指标都被拉偏。
+# --profile 取值与 methodology 的层级名同名：l1=L1 Docker、l2-bare=L2-bare 裸机、l2-vm=L2-vm OVA 虚机。
+# 旧值 l3 唯一指向裸机，过渡期按 l2-bare 处理并告警；旧值 l2 在历史上被同时用于虚机与裸机，
+# 无唯一含义，直接拒绝——否则目录名会把裸机数据标成虚机。
 set -euo pipefail
 
-PROFILE="l3"
+PROFILE="l2-bare"
 BASELINE="a"
 ADAPTIVE=0
+POLICY="scx_rusty"
 REPS=5
 MODE="skeleton"
 CPUSET=""
+CPUSET_SRC=""     # 探测来源；all_cpus_fallback = 未取到 P/E 证据、兜底绑全核
 SKIP_FIXED_VARS=0
 DURATION=60
 WARMUP=10
@@ -31,22 +45,38 @@ usage() {
   cat <<'EOF'
 用法: run_all.sh [选项]
 
-  --profile l1|l2|l3     结果环境标签，默认 l3
-                         l1=Docker；l2=openEuler 24.03-SP3（L2-bare/L2-vm 需另记）；l3=Ubuntu 26.04 附录
+  --profile NAME         运行环境 profile，默认 l2-bare
+                         l1=L1 Docker；l2-bare=L2-bare 裸机数据机；
+                         l2-vm=L2-vm OVA 虚机
+                         旧值 l3 按 l2-bare 处理（告警）；l2 不接受
   --baseline a|b|c       a=原生 EEVDF；b=固定单策略；c=openEuler 6.6 默认内核
-  --adaptive             检查 policy_service socket 并读取 Agent 摘要；不会自行启动 Agent
+  --adaptive             启用自适应策略（连接 policy_service，统计切换次数）
+  --policy NAME          基线 b 固定的策略名，默认 scx_rusty（写入目录名与指纹）
   --reps N               重复轮次，默认 5
   --mode skeleton|real   skeleton=占位数据（默认）；real=真实测量
-  --cpuset LIST          绑核列表；正式测试必须显式传入现场确认的 P-core cpuset
+  --cpuset LIST          绑核列表，默认按本机拓扑探测 P 核全集（summarize.py cpuset）
+                         取不到 P/E 证据时兜底绑全部核（含 E 核）并在 stderr 提示；
+                         判定来源写入 env-fingerprint.json 的 cpuset_source，
+                         all_cpus_fallback = 未确认，此结果仅适用于非大小核机器
   --duration SEC         稳态时长，默认 60
   --warmup SEC           预热时长，默认 10
   --skip-fixed-vars      不改 governor / turbo（仅调试用，正式数据必须为 0）
+  -h, --help             显示本帮助并退出
 
-产物目录:
-  skeleton  -> results/skeleton-<profile>-b<baseline>-<timestamp>/   （.gitignore 排除）
-  real      -> results/<date>-<profile>-b<baseline>-<timestamp>/
+产物目录（每个 workload 一个，methodology §8）:
+  skeleton  -> results/skeleton-<date>-<profile>-<workload>-<policy>/
+  real      -> results/<date>-<profile>-<workload>-<policy>/
+    两类都在 .gitignore 的 results/ 排除范围内，均不入库
+    内部: raw/rep-<N>.json、parts/rep-<N>.json、summary.json、env-fingerprint.json
+          rep-<N>-*.png（make_plots.py 产出）
+    adaptive 轮次另有 run-rep-<N>/{decisions.jsonl,agent-summary.json}
 
-退出码: 0 成功；2 参数错误；3 real 依赖缺失；4 固定变量设置失败；5 负载失败
+退出码: 0 成功；2 参数错误
+        3 real 模式依赖缺失（profile 与机器形态不符、adaptive 缺 policy socket）
+        4 负载依赖缺失 / 编译源树不存在（E_DEPENDENCY、E_SRCTREE）
+        5 负载执行失败（warmup / build / clean / wrk2 / redis / sysbench）
+        6 负载输出解析失败（E_PARSE，工具版本与预期不符）
+        固定变量设置失败不单独占用退出码：降级为 fixed_vars.applied=partial 并继续
 EOF
 }
 
@@ -55,6 +85,7 @@ while [[ $# -gt 0 ]]; do
     --profile)          PROFILE="$2";  shift 2 ;;
     --baseline)         BASELINE="$2"; shift 2 ;;
     --adaptive)         ADAPTIVE=1;    shift ;;
+    --policy)           POLICY="$2";   shift 2 ;;
     --reps)             REPS="$2";     shift 2 ;;
     --mode)             MODE="$2";     shift 2 ;;
     --cpuset)           CPUSET="$2";   shift 2 ;;
@@ -66,7 +97,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$PROFILE" in l1|l2|l3) ;; *) echo "invalid --profile: $PROFILE (expected l1|l2|l3)" >&2; exit 2 ;; esac
+# 旧参数名过渡：l3 语义唯一（一直是裸机数据机），可直接归一化；l2 无唯一含义，不做猜测。
+if [[ "$PROFILE" == "l3" ]]; then
+  echo "  [warn] --profile l3 为旧参数名，按 l2-bare 处理；请改用 --profile l2-bare" >&2
+  PROFILE="l2-bare"
+fi
+if [[ "$PROFILE" == "l2" ]]; then
+  echo "invalid --profile: l2 无唯一含义。L2-bare 裸机用 l2-bare；L2-vm OVA 虚机用 l2-vm" >&2
+  exit 2
+fi
+case "$PROFILE" in
+  l1|l2-bare|l2-vm) ;;
+  *) echo "invalid --profile: $PROFILE (expected l1|l2-bare|l2-vm)" >&2; exit 2 ;;
+esac
 case "$BASELINE" in a|b|c) ;; *) echo "invalid --baseline: $BASELINE" >&2; exit 2 ;; esac
 case "$MODE" in skeleton|real) ;; *) echo "invalid --mode: $MODE" >&2; exit 2 ;; esac
 for v in "$REPS" "$DURATION" "$WARMUP"; do
@@ -74,19 +117,118 @@ for v in "$REPS" "$DURATION" "$WARMUP"; do
 done
 [[ "$REPS" -ge 1 ]] || { echo "--reps must be >= 1" >&2; exit 2; }
 
-# 绑核集合: 未指定时按实际核数推断，避免在核数不同的机器上绑错。
+# 绑核集合: 未指定时按**本机 P 核全集**探测，不再用 0-(nproc-1)。
+# 原因: methodology §2 的 0-15 是 B 开发机（8P+16E）的实测值，只对那台机器成立；
+# 而 0-(nproc-1) 会把 E 核一起绑进来，吞吐与延迟指标都会被 E 核拉偏。
+# 探测有两种"不理想"结局，必须区分，不能都算成功：
+#   all_cpus_fallback  探测走通了，但没有 P/E 证据，兜底绑全部核 -> 要显式提示
+#   nproc_fallback     探测完全没输出，按 nproc 绑全部核     -> 要告警
 if [[ -z "$CPUSET" ]]; then
-  NPROC_N="$(nproc 2>/dev/null || echo 1)"
-  if [[ "$NPROC_N" -le 1 ]]; then CPUSET="0"; else CPUSET="0-$((NPROC_N - 1))"; fi
+  if [[ -n "$PY" ]]; then
+    # 一次探测同时取 cpuset 与 source。--json 的 stdout 是完整判定记录，返回 2 时
+    # 也照样写出，故用 || true 保住内容、又不在 pipefail 下触发 set -e。
+    # 不调两次 cpuset：两次探测之间 sysfs/cpufreq 若有变化，会把 cpuset 与 source 错配。
+    _CJ="$("$PY" "$ROOT/eval/summarize.py" cpuset --json 2>/dev/null || true)"
+    if [[ -n "$_CJ" ]]; then
+      _CP="$("$PY" -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = {}
+print(d.get("cpuset") or "")
+print(d.get("source") or "unknown")
+' <<<"$_CJ" 2>/dev/null || true)"
+      CPUSET="$(printf '%s\n' "$_CP" | sed -n '1p')"
+      CPUSET_SRC="$(printf '%s\n' "$_CP" | sed -n '2p')"
+    fi
+  fi
+  if [[ -z "$CPUSET" ]]; then
+    NPROC_N="$(nproc 2>/dev/null || echo 1)"
+    if [[ "$NPROC_N" -le 1 ]]; then CPUSET="0"; else CPUSET="0-$((NPROC_N - 1))"; fi
+    CPUSET_SRC="nproc_fallback"
+    echo "[warn] P 核探测无输出，退回全核 cpuset=$CPUSET；若本机为大小核架构，请手工 --cpuset" >&2
+  elif [[ "$CPUSET_SRC" == "all_cpus_fallback" ]]; then
+    # 这是最危险的静默路径：探测"成功"了，只是没拿到 P/E 证据。在大小核机器上
+    # 等于把 E 核一起绑进来，duration_s / cpu_util / p99 全被拉偏，而事后从数据
+    # 本身完全看不出错在哪。所以这里必须出声，不能只写进 proof 字段了事。
+    echo "[warn] 未取到 P/E 拓扑证据，已兜底绑全部核 cpuset=$CPUSET（含 E 核）。" >&2
+    echo "       若本机为大小核架构，请先确认 P 核全集再显式 --cpuset 重跑；" >&2
+    echo "       判定证据见 env-fingerprint.json 的 cpuset_source / cpuset_proof.note。" >&2
+  else
+    echo "[info] cpuset=$CPUSET source=$CPUSET_SRC" >&2
+  fi
+fi
+
+# ---------- profile 与机器形态一致性 ----------
+# --profile 只决定结果目录命名与指纹标注，本身不改运行行为。正因为不会报错才危险：
+# 标签与实际形态不符，数据来源就无法自证，故 real 模式强制校验，不符直接退出。
+virt_of_host() {
+  if ! command -v systemd-detect-virt >/dev/null 2>&1; then
+    echo "unknown"
+    return 0
+  fi
+  local v
+  v="$(systemd-detect-virt 2>/dev/null || true)"
+  echo "${v:-none}"
+}
+
+assert_profile_matches_host() {
+  local virt expect
+  virt="$(virt_of_host)"
+  case "$PROFILE" in
+    l2-bare) expect="none" ;;
+    l2-vm)   expect="not-none" ;;
+    *)       return 0 ;;   # l1 容器：sched_ext / cpufreq 均不适用，只作趋势参考
+  esac
+
+  if [[ "$expect" == "none" ]]; then
+    if [[ "$virt" == "none" ]]; then return 0; fi
+  else
+    if [[ "$virt" != "none" && "$virt" != "unknown" ]]; then return 0; fi
+  fi
+
+  echo "E_PROFILE: --profile $PROFILE 与本机形态不符（virtualization=$virt）" >&2
+  if [[ "$PROFILE" == "l2-bare" ]]; then
+    echo "  l2-bare 要求裸机：systemd-detect-virt 应输出 none；在 VM 内请改用 --profile l2-vm" >&2
+  else
+    echo "  l2-vm 要求虚机：在裸机上请改用 --profile l2-bare" >&2
+  fi
+  return 3
+}
+
+if [[ "$MODE" == "real" ]]; then
+  assert_profile_matches_host || exit 3
+else
+  echo "  [info] skeleton: virtualization=$(virt_of_host)（不校验 profile 与形态是否一致）"
+fi
+
+# ---------- 结果目录命名 ----------
+# methodology §8: results/<date>-<profile>-<workload>-<policy-or-adaptive>/
+# <policy-or-adaptive> 段同时承担基线标识，基线信息不丢：
+#   a-eevdf      基线 A（sched_ext 不加载）
+#   b-<policy>   基线 B（固定单策略，默认 b-scx_rusty）
+#   c-6.6-eevdf  基线 C（openEuler 6.6 默认内核）
+#   adaptive     自适应轮次
+if [[ "$ADAPTIVE" -eq 1 ]]; then
+  POLICY_TAG="adaptive"
+else
+  case "$BASELINE" in
+    a) POLICY_TAG="a-eevdf" ;;
+    b) POLICY_TAG="b-${POLICY}" ;;
+    c) POLICY_TAG="c-6.6-eevdf" ;;
+  esac
 fi
 
 TAG="$(date +%Y%m%d-%H%M%S)"
-if [[ "$MODE" == "real" ]]; then
-  OUT="$ROOT/results/$(date +%Y%m%d)-${PROFILE}-b${BASELINE}-${TAG}"
-else
-  OUT="$ROOT/results/skeleton-${PROFILE}-b${BASELINE}-${TAG}"
-fi
-mkdir -p "$OUT/raw" "$OUT/parts"
+make_out_dir() {
+  local wl="$1"
+  if [[ "$MODE" == "real" ]]; then
+    echo "$ROOT/results/${TAG}-${PROFILE}-${wl}-${POLICY_TAG}"
+  else
+    echo "$ROOT/results/skeleton-${TAG}-${PROFILE}-${wl}-${POLICY_TAG}"
+  fi
+}
 
 # ---------- 固定变量 ----------
 # 只在该进程内尽力设置；失败不静默，写入 fixed_vars.applied 供报告核对。
@@ -124,13 +266,7 @@ apply_fixed_vars() {
   fi
 }
 
-echo "[1/5] env-fingerprint"
-"$PY" "$ROOT/eval/summarize.py" fingerprint \
-  --out "$OUT/env-fingerprint.json" \
-  --profile "$PROFILE" --baseline "$BASELINE" --reps "$REPS" --mode "$MODE" \
-  --cpuset "$CPUSET"
-
-echo "[2/5] 固定变量 (methodology v0.3 §5)"
+echo "[1/3] 固定变量 (methodology §5)"
 echo "  cpuset=$CPUSET  warmup=${WARMUP}s  steady=${DURATION}s"
 apply_fixed_vars
 echo "  applied=$FIXED_APPLIED ($FIXED_NOTES)"
@@ -147,33 +283,92 @@ if [[ "$ADAPTIVE" -eq 1 ]]; then
   fi
 fi
 
-echo "[3/5] 预热 ${WARMUP}s"
-if [[ "$MODE" == "skeleton" ]]; then
-  echo "  skeleton: skipped (no measurement performed)"
-fi
+echo "[2/3] workloads: latency / throughput / mixed, reps=$REPS"
+echo "  每个 workload 一个结果目录（methodology §8）"
+# throughput 是批次任务：预热只做一次（仅首轮传 --warmup），其余轮次传 0。
+# 每轮都预热会让后几轮偏"热"、压低 IQR，形成假稳定。latency / mixed 每轮都预热。
+ALL_OUT=()
+DONE_WL=0     # 已完整跑完的 workload 数，只用于失败摘要里的"跑到第几个"
+for WL in latency throughput mixed; do
+  OUT="$(make_out_dir "$WL")"
+  mkdir -p "$OUT/raw" "$OUT/parts"
+  ALL_OUT+=("$OUT")
+  echo
+  echo "--- $WL -> $OUT"
 
-echo "[4/5] workloads: latency / throughput / mixed, reps=$REPS"
-for REP in $(seq 1 "$REPS"); do
-  for WL in latency throughput mixed; do
+  "$PY" "$ROOT/eval/summarize.py" fingerprint \
+    --out "$OUT/env-fingerprint.json" \
+    --profile "$PROFILE" --baseline "$BASELINE" --reps "$REPS" --mode "$MODE" \
+    --cpuset "$CPUSET" --policy "$POLICY_TAG"
+
+  for REP in $(seq 1 "$REPS"); do
+    WL_WARMUP="$WARMUP"
+    if [[ "$WL" == "throughput" && "$REP" -gt 1 ]]; then
+      WL_WARMUP=0
+    fi
+    # fail-fast 是有意的：real 失败几乎都是系统性的（依赖没装、nginx 没起、wrk2 参数不对），
+    # 跳过继续跑后面两个负载只会把白跑时间拉长，而缺一轮的数据本来就要重跑。
+    # 但原来直接退出只留一个退出码，回终端后不知道停在哪、哪些目录已经产出了。
+    # 下面只补一段 stderr 摘要，不改 fail-fast 语义、不重试、不跳过。
+    WL_RC=0
     bash "$ROOT/eval/workloads/$WL.sh" \
-      --out "$OUT/parts/rep-${REP}-${WL}.json" \
+      --out "$OUT/parts/rep-${REP}.json" \
       --rep "$REP" --profile "$PROFILE" --baseline "$BASELINE" \
-      --mode "$MODE" --duration "$DURATION" --warmup "$WARMUP" \
-      --cpuset "$CPUSET"
+      --mode "$MODE" --duration "$DURATION" --warmup "$WL_WARMUP" \
+      --cpuset "$CPUSET" || WL_RC=$?
+    if [[ "$WL_RC" -ne 0 ]]; then
+      echo >&2
+      echo "[fail] workload=$WL rep=$REP 退出码=$WL_RC" >&2
+      echo "       本次已完成 $DONE_WL/3 个 workload（顺序 latency -> throughput -> mixed）" >&2
+      echo "       失败这一轮没有写 parts/raw，不存在 measured=false 的占位记录；" >&2
+      echo "       重跑前先看 $WL 目录下是否残留上一批的 raw/，避免混淆" >&2
+      exit "$WL_RC"
+    fi
+    "$PY" "$ROOT/eval/summarize.py" merge --dir "$OUT" --rep "$REP"
   done
-  "$PY" "$ROOT/eval/summarize.py" merge --dir "$OUT" --rep "$REP"
+  DONE_WL=$((DONE_WL + 1))
+
+  echo "[3/3] summary + plots ($WL)"
+  # docs/interface.md §6：自适应轮次需 degraded=false、failed=0 且 decisions.jsonl 通过 validate。
+  # 每轮一份日志（run-rep-<N>/）：全部通过传 0，任一失败传 1，一份都没有则不传，
+  # 由汇总侧把 reportable 置 false 并标 reportable_unverified。
+  DEC_ARG=()
+  if [[ "$ADAPTIVE" -eq 1 ]]; then
+    DEC_FILES=()
+    for f in "$OUT"/run-rep-*/decisions.jsonl; do
+      if [[ -f "$f" ]]; then
+        DEC_FILES+=("$f")
+      fi
+    done
+    if [[ ${#DEC_FILES[@]} -eq 0 ]]; then
+      echo "  [warn] 未找到 run-rep-*/decisions.jsonl，本轮 reportable=false（未校验）" >&2
+    else
+      DEC_BAD=0
+      for f in "${DEC_FILES[@]}"; do
+        if ! "$PY" -m agent.cli validate decisions "$f" >/dev/null 2>&1; then
+          DEC_BAD=1
+        fi
+      done
+      DEC_ARG=(--decisions-valid "$DEC_BAD")
+      if [[ "$DEC_BAD" -eq 1 ]]; then
+        echo "  [warn] 有 decisions.jsonl 未通过 validate，reportable=false" >&2
+      fi
+    fi
+  fi
+
+  "$PY" "$ROOT/eval/summarize.py" summary --dir "$OUT" --reps "$REPS" \
+    --adaptive "$ADAPTIVE" --cpuset "$CPUSET" --fixed-applied "$FIXED_APPLIED" \
+    --fixed-notes "$FIXED_NOTES" --workload "$WL" "${DEC_ARG[@]}"
+  "$PY" "$ROOT/eval/plots/make_plots.py" --dir "$OUT"
 done
 
-echo "[5/5] summary + plots"
-"$PY" "$ROOT/eval/summarize.py" summary --dir "$OUT" --reps "$REPS" \
-  --adaptive "$ADAPTIVE" --cpuset "$CPUSET" --fixed-applied "$FIXED_APPLIED" \
-  --fixed-notes "$FIXED_NOTES"
-"$PY" "$ROOT/eval/plots/make_plots.py" --dir "$OUT"
-
 echo
-echo "结果目录: $OUT"
+echo "结果目录（每个 workload 一个）:"
+for d in "${ALL_OUT[@]}"; do
+  echo "  $d"
+done
 if [[ "$MODE" == "skeleton" ]]; then
   echo "状态: skeleton / measured=false - 全部为占位数据，不可写入报告"
 else
-  echo "状态: real - 请核对 env-fingerprint.json 的 applied=$FIXED_APPLIED 后再引用数据"
+  echo "状态: real - 请核对各目录 env-fingerprint.json 的 applied=$FIXED_APPLIED 后再引用数据"
 fi
