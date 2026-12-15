@@ -4,16 +4,35 @@ name: kernel-d7-tests
 on:
   push:
     paths:
+      - "kernel/scx_ace/**"
       - "kernel/policy_service/**"
       - "kernel/scx/**"
       - ".github/workflows/kernel-d7.yml"
   pull_request:
     paths:
+      - "kernel/scx_ace/**"
       - "kernel/policy_service/**"
       - "kernel/scx/**"
       - ".github/workflows/kernel-d7.yml"
 
 jobs:
+  ace-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: sched-ext/scx
+          ref: v1.0.10
+          path: scx-source
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y meson ninja-build clang llvm libelf-dev libzstd-dev zlib1g-dev libcap-dev libbfd-dev jq
+      - run: make -C kernel/scx_ace SCX_SRC="$GITHUB_WORKSPACE/scx-source"
+      - run: |
+          kernel/scx_ace/scx_ace --help
+          rc=0
+          kernel/scx_ace/scx_ace --slice-us 500 --preempt-us 501 || rc=$?
+          test "$rc" -eq 2
   d7-unit:
     runs-on: ubuntu-latest
     steps:

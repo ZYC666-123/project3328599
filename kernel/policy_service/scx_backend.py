@@ -24,7 +24,33 @@ LOG = logging.getLogger("ace.policy_service.scx")
 _POLICY_META = {
     "scx_simple": {"version": "1.0", "switch_cost_ms": 500},
     "scx_rusty": {"version": "1.0", "switch_cost_ms": 300},
+    "scx_ace": {"version": "0.1", "switch_cost_ms": 450},
 }
+
+_ACE_PROPERTIES = {
+    "slice_us": {"type": "integer", "minimum": 500, "maximum": 50000, "default": 4000},
+    "preempt_us": {"type": "integer", "minimum": 0, "maximum": 50000, "default": 0},
+    "affinity": {"type": "string", "enum": ["none", "llc"], "default": "none"},
+}
+
+
+def _normalize_params(policy, params):
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object")
+    if policy != "scx_ace":
+        if params:
+            raise ValueError("policy accepts only empty params")
+        return {}
+    if params.keys() - _ACE_PROPERTIES.keys():
+        raise ValueError("unknown scx_ace parameter")
+    values = {k: params.get(k, spec["default"]) for k, spec in _ACE_PROPERTIES.items()}
+    for key in ("slice_us", "preempt_us"):
+        value, spec = values[key], _ACE_PROPERTIES[key]
+        if type(value) is not int or not spec["minimum"] <= value <= spec["maximum"]:
+            raise ValueError(f"invalid {key}")
+    if values["preempt_us"] > values["slice_us"] or values["affinity"] not in ("none", "llc"):
+        raise ValueError("preempt_us must be <= slice_us and affinity must be none or llc")
+    return values
 
 
 def _error(code: str, message: str) -> dict:
@@ -57,6 +83,7 @@ class ScxBackend:
             raise ValueError("timeouts and poll_interval must be positive")
 
         self.bin_dir = Path(bin_dir) if bin_dir else None
+        self.enable_ace = os.getenv("ACE_ENABLE_SCX_ACE") == "1"
         self.sysfs_root = Path(sysfs_root)
         self.btf_path = Path(btf_path)
         self.expected_kernel = expected_kernel
@@ -131,6 +158,8 @@ class ScxBackend:
     def _binary(self, policy: str) -> str | None:
         if policy not in _POLICY_META:
             return None
+        if policy == "scx_ace" and not self.enable_ace:
+            return None
         candidate = self.bin_dir / policy if self.bin_dir else None
         found = str(candidate) if candidate and candidate.is_file() else shutil.which(policy)
         if not found:
@@ -149,7 +178,8 @@ class ScxBackend:
                         "name": name,
                         "version": meta["version"],
                         "switch_cost_ms": meta["switch_cost_ms"],
-                        "params_schema": {},
+                        "params_schema": {"type": "object", "properties": _ACE_PROPERTIES,
+                                          "additionalProperties": False} if name == "scx_ace" else {},
                     }
                 )
         return result
@@ -255,6 +285,7 @@ class ScxBackend:
         self,
         policy: str,
         *,
+        params: dict,
         startup_timeout: float | None = None,
         cleanup_timeout: float | None = None,
     ) -> tuple[bool, str | None, int]:
@@ -270,8 +301,11 @@ class ScxBackend:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             log_path = self.log_dir / f"{policy}-{int(time.time())}.log"
             self._log_handle = log_path.open("ab", buffering=0)
+            command = [binary]
+            for key, value in params.items():
+                command.extend(["--" + key.replace("_", "-"), str(value)])
             proc = self._popen(
-                [binary],
+                command,
                 stdin=subprocess.DEVNULL,
                 stdout=self._log_handle,
                 stderr=subprocess.STDOUT,
@@ -283,7 +317,7 @@ class ScxBackend:
 
         self._proc = proc
         self._active_policy = policy
-        self._active_params = {}
+        self._active_params = params.copy()
         started = time.monotonic()
         start_budget = self.startup_timeout if startup_timeout is None else max(0.01, startup_timeout)
         cleanup_budget = self.stop_timeout if cleanup_timeout is None else max(0.01, cleanup_timeout)
@@ -407,12 +441,14 @@ class ScxBackend:
             }
 
     def apply(self, policy: str, params=None) -> dict:
-        if policy not in _POLICY_META:
-            return _error("E_PARAM", f"unsupported D7 policy: {policy!r}; allowed: scx_simple, scx_rusty")
+        if not isinstance(policy, str) or policy not in _POLICY_META or (policy == "scx_ace" and not self.enable_ace):
+            return _error("E_PARAM", f"unsupported D7 policy: {policy!r}")
         if params is None:
             params = {}
-        if not isinstance(params, dict) or params:
-            return _error("E_PARAM", "D7 currently accepts an empty params object")
+        try:
+            params = _normalize_params(policy, params)
+        except ValueError as exc:
+            return _error("E_PARAM", str(exc))
 
         with self._lock:
             self._refresh_locked()
@@ -425,10 +461,11 @@ class ScxBackend:
                 self._proc is None and self._kernel_state() == "enabled"
             ):
                 return _error("E_BUSY", "sched_ext is active but is not owned by this policy_service")
-            if self._state == "enabled" and self._active_policy == policy:
+            if self._state == "enabled" and self._active_policy == policy and self._active_params == params:
                 return {"ok": True, "ops": policy, "switch_ms": 0, "state": "enabled"}
 
             previous = self._active_policy if self._state == "enabled" else None
+            previous_params = self._active_params.copy()
             started = time.monotonic()
             deadline = started + 3.0  # frozen interface contract: apply blocks at most 3 s
             if previous:
@@ -449,6 +486,7 @@ class ScxBackend:
             self._state = "enabling"
             ok, reason, _ = self._start_locked(
                 policy,
+                params=params,
                 startup_timeout=startup_budget,
                 cleanup_timeout=cleanup_budget,
             )
@@ -465,6 +503,7 @@ class ScxBackend:
                     self._state = "enabling"
                     restored, restore_error, _ = self._start_locked(
                         previous,
+                        params=previous_params,
                         startup_timeout=rollback_startup,
                         cleanup_timeout=rollback_cleanup,
                     )
