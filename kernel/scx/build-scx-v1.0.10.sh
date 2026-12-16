@@ -14,6 +14,7 @@ fail() {
   exit 1
 }
 
+source "$(dirname "$0")/meson-options.sh"
 KERNEL="$(uname -r)"
 case "$KERNEL" in
   "${EXPECTED_KERNEL}"*) ;;
@@ -30,6 +31,7 @@ if [[ -e "$WORK_DIR" ]]; then
   ACTUAL_TAG="$(git -C "$WORK_DIR" describe --tags --exact-match 2>/dev/null || true)"
   [[ "$ACTUAL_TAG" == "$TAG" ]] || fail "$WORK_DIR is not checked out at $TAG (found ${ACTUAL_TAG:-untagged})"
 else
+  [[ "${SCX_OFFLINE:-0}" != 1 ]] || fail "offline checkout missing: $WORK_DIR (need v1.0.10 tag)"
   mkdir -p "$(dirname "$WORK_DIR")"
   git clone --depth 1 --branch "$TAG" "$REPO_URL" "$WORK_DIR"
 fi
@@ -41,14 +43,19 @@ SOURCE_SHA="$(git -C "$WORK_DIR" rev-parse HEAD)"
 mkdir -p "$OUT_DIR/bin"
 cd "$WORK_DIR"
 
-if [[ ! -f build/meson-private/coredata.dat ]]; then
-  CC=clang meson setup build --prefix "$OUT_DIR" --buildtype release
+build=build
+if [[ "${SCX_OFFLINE:-0}" == 1 ]]; then
+  build=build-offline
+  cargo metadata --locked --offline --format-version 1 >/dev/null ||
+    fail "offline Cargo sources missing: configure vendor or a populated CARGO_HOME"
 fi
+setup=()
+if [[ -f "$build/meson-private/coredata.dat" ]]; then setup+=(--reconfigure); fi
+CC=clang meson setup "${setup[@]}" "$build" --prefix "$OUT_DIR" --buildtype release "${scx_options[@]}"
+meson compile -C "$build" scx_simple scx_rusty
 
-meson compile -C build scx_simple scx_rusty
-
-SIMPLE="$WORK_DIR/build/scheds/c/scx_simple"
-RUSTY="$WORK_DIR/build/scheds/rust/release/scx_rusty"
+SIMPLE="$WORK_DIR/$build/scheds/c/scx_simple"
+RUSTY="$WORK_DIR/$build/release/scx_rusty"
 [[ -x "$SIMPLE" ]] || fail "scx_simple build output missing: $SIMPLE"
 [[ -x "$RUSTY" ]] || fail "scx_rusty build output missing: $RUSTY"
 
@@ -65,6 +72,7 @@ install -m 0755 "$RUSTY" "$OUT_DIR/bin/scx_rusty"
 
 cat > "$OUT_DIR/manifest.txt" <<EOF
 scx_tag=$TAG
+scx_offline=${SCX_OFFLINE:-0}
 scx_source_commit=$SOURCE_SHA
 kernel_release=$KERNEL
 btf_vmlinux=present

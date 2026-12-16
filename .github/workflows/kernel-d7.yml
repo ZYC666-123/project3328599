@@ -57,6 +57,18 @@ jobs:
         run: python -m unittest discover -s kernel/policy_service/tests -v
       - name: SCX build helper shell syntax
         run: bash -n kernel/scx/build-scx-v1.0.10.sh
+      - name: Offline Meson option checks
+        run: |
+          bash -n kernel/scx/meson-options.sh
+          if SCX_OFFLINE=1 bash kernel/scx/meson-options.sh; then exit 1; fi
+          mkdir -p "$RUNNER_TEMP/include/bpf"
+          touch "$RUNNER_TEMP/include/bpf/libbpf.h" "$RUNNER_TEMP/libbpf.a"
+          export SCX_OFFLINE=1 SCX_LIBBPF_A="$RUNNER_TEMP/libbpf.a"
+          export SCX_LIBBPF_H="$RUNNER_TEMP/include" SCX_BPFTOOL=/usr/bin/true
+          source kernel/scx/meson-options.sh
+          test "$CARGO_NET_OFFLINE" = true
+          test "${scx_options[0]}" = -Doffline=true
+          if grep -F 'taskset -c "$cpuset" taskset' kernel/policy_service/collect-d7-evidence.sh; then exit 1; fi
       - name: Evidence collector preflight
         run: |
           collector=kernel/policy_service/collect-d7-evidence.sh

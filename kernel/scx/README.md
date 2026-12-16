@@ -54,3 +54,18 @@ sudo ACE_ENABLE_REAL_SCX=1 ACE_EXPECTED_KERNEL=6.12.119 \\
 \`\`\`
 
 Do not mark D7/A3 or performance tests PASS from build success alone. Preserve the real sysfs, service and kernel log evidence separately.
+
+## L2-bare 离线构建
+
+从已核验的本地源码和依赖构建。需要带 v1.0.10 tag 的 Git checkout、Meson ≥1.2、Ninja、Clang ≥16、jq、libelf、zlib、zstd 开发包、libbpf ≥1.4 静态库及其配套头文件、bpftool ≥7.5。C 的 run5 使用 Clang 17.0.6 和 bpftool 7.6.0。以下路径按现场替换，头文件目录应包含 bpf/libbpf.h。
+
+```bash
+export SCX_OFFLINE=1
+export SCX_LIBBPF_A=/path/to/libbpf.a
+export SCX_LIBBPF_H=/path/to/include
+export SCX_BPFTOOL=/path/to/bpftool
+export SCX_WORK_DIR=/path/to/scx-v1.0.10
+bash kernel/scx_ace/package.sh "$SCX_WORK_DIR" "$HOME/ace-$(date +%s)"
+```
+
+只打包 ace 时复用已安装的 simple/rusty。重建 simple/rusty 时另需 Rust/Cargo 和完整的 Cargo 缓存或 vendor 配置。先在源码目录按 cargo vendor 输出设置 .cargo/config.toml，再从项目根目录运行 bash kernel/scx/build-scx-v1.0.10.sh。脚本在 build-offline 构建并强制 Cargo 离线。检查包内 SHA256SUMS 和 manifest.txt，二进制留在机器上。
