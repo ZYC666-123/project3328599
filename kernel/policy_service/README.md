@@ -16,7 +16,7 @@ D2 Mock 后端不加载真实 \`scx_*\` 二进制，不访问或修改 \`/sys/ke
 | GET | \`/status\` | 返回 \`state\`、\`ops\`、\`uptime_ms\`、\`fallback\` |
 | POST | \`/unload\` | 模拟卸载并恢复 \`disabled\` |
 
-策略元数据与接口契约 v0.2 兼容：\`scx_simple\` 500ms、\`scx_rusty\` 300ms、\`scx_lavd\` 400ms、\`scx_bpfland\` 350ms、\`scx_ace\` 450ms（版本 0.1）。D2 Mock 返回五种策略；D7 real backend 只公布目标机已安装且可执行的 `scx_simple`、`scx_rusty`。
+策略元数据与接口契约 v0.2 兼容：\`scx_simple\` 500ms、\`scx_rusty\` 300ms、\`scx_lavd\` 400ms、\`scx_bpfland\` 350ms、\`scx_ace\` 450ms（版本 0.1）。D2 Mock 返回五种策略；D7 real backend 公布已安装且可执行的 `scx_simple`、`scx_rusty`、`scx_lavd` 和 `scx_bpfland`，另可显式启用 `scx_ace`。扩展验收见 [D7.md](D7.md)。
 
 D2 Mock 按 \`kernel/README.md\` 约定，默认每次实际切换模拟 300ms；列表中的 \`switch_cost_ms\` 是策略元数据。可用 \`--switch-ms 0\` 加速测试。
 

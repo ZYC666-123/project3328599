@@ -151,6 +151,30 @@ class ScxBackendTests(unittest.TestCase):
         self.assertEqual(self.backend.unload(), {"ok": True, "state": "disabled"})
         self.assertEqual(self.backend.status()["state"], "disabled")
 
+    def test_extended_policy_preflight_switch_and_watchdog(self):
+        self.assertTrue(self.backend.apply("scx_simple")["ok"])
+        first = self.factory.processes[-1]
+        for name in ("scx_lavd", "scx_bpfland"):
+            binary = self.bin_dir / name
+            binary.touch(mode=0o644)
+            self.assertNotIn(name, [p["name"] for p in self.backend.policies()])
+            self.assertEqual(self.backend.apply(name)["error"]["code"], "E_LOAD_FAIL")
+            self.assertEqual(self.backend.apply(name, {"x": 1})["error"]["code"], "E_PARAM")
+            binary.chmod(0o755)
+        self.assertIsNone(first.poll())
+        for name in ("scx_lavd", "scx_bpfland", "scx_rusty"):
+            self.assertIn(name, [p["name"] for p in self.backend.policies()])
+            self.assertTrue(self.backend.apply(name)["ok"])
+            self.assertEqual(self.backend.status()["ops"], name)
+            self.assertEqual(self.backend.apply(name)["switch_ms"], 0)
+        self.assertTrue(self.backend.unload()["ok"])
+        self.assertTrue(self.backend.apply("scx_lavd")["ok"])
+        self.factory.fail_policies.add("scx_bpfland")
+        self.assertEqual(self.backend.apply("scx_bpfland")["error"]["code"], "E_LOAD_FAIL")
+        self.assertEqual(self.backend.status()["ops"], "scx_lavd")
+        self.factory.processes[-1].crash()
+        self.assertTrue(self.backend.status()["fallback"])
+
     def test_hot_switch_between_simple_and_rusty(self):
         self.assertTrue(self.backend.apply("scx_simple", {})["ok"])
         first_proc = self.factory.processes[-1]
@@ -191,7 +215,7 @@ class ScxBackendTests(unittest.TestCase):
 
     def test_non_empty_params_and_unknown_policy_are_rejected(self):
         self.assertEqual(self.backend.apply("scx_simple", {"arbitrary": "value"})["error"]["code"], "E_PARAM")
-        self.assertEqual(self.backend.apply("scx_lavd", {})["error"]["code"], "E_PARAM")
+        self.assertEqual(self.backend.apply("scx_unknown", {})["error"]["code"], "E_PARAM")
 
     def test_process_termination_shares_one_deadline_for_term_and_kill(self):
         import subprocess

@@ -9,6 +9,10 @@ BIN_DIR="${SCX_BIN_DIR:-/usr/bin}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 EVIDENCE_DIR="${ACE_D7_EVIDENCE_DIR:-/var/log/ace/d7-acceptance/$STAMP}"
 COMPLETED=0
+policies=(scx_simple scx_rusty)
+if [[ "${ACE_D7_EXTENDED:-0}" == 1 ]]; then
+    policies=(scx_simple scx_lavd scx_bpfland scx_rusty)
+fi
 
 fail() {
     echo "FAIL: $*" >&2
@@ -24,7 +28,7 @@ fail() {
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 
-for policy in scx_simple scx_rusty; do
+for policy in "${policies[@]}"; do
     [[ -x "$BIN_DIR/$policy" ]] || fail "required scheduler binary is missing: $BIN_DIR/$policy"
 done
 
@@ -49,7 +53,7 @@ echo "D7 real sched_ext acceptance started: $(date -Is)"
     echo "expected_kernel=$EXPECTED_KERNEL"
     echo "sched_ext_initial_state=$(cat /sys/kernel/sched_ext/state)"
     echo "btf_sha256=$(sha256sum /sys/kernel/btf/vmlinux | awk '{print $1}')"
-    for policy in scx_simple scx_rusty; do
+    for policy in "${policies[@]}"; do
         echo "$policy=$BIN_DIR/$policy"
         sha256sum "$BIN_DIR/$policy"
     done
@@ -115,33 +119,27 @@ PY
 }
 
 api_get /policies >"$EVIDENCE_DIR/policies.json"
-python3 - "$EVIDENCE_DIR/policies.json" <<'PY'
+python3 - "$EVIDENCE_DIR/policies.json" "${policies[@]}" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:
     policies = json.load(stream)
 names = {item.get("name") for item in policies}
-required = {"scx_simple", "scx_rusty"}
+required = set(sys.argv[2:])
 assert required <= names, {"required": sorted(required), "found": sorted(names)}
 PY
-echo "PASS: both D7 schedulers are advertised"
+echo "PASS: requested D7 schedulers are advertised"
 
-api_post /apply '{"policy":"scx_simple","params":{}}' >"$EVIDENCE_DIR/apply-scx_simple.json"
-cat "$EVIDENCE_DIR/apply-scx_simple.json"
-check_apply_response "$EVIDENCE_DIR/apply-scx_simple.json" scx_simple
-[[ "$(cat /sys/kernel/sched_ext/state)" == "enabled" ]] || fail "kernel did not enable sched_ext for scx_simple"
-OPS="$(cat /sys/kernel/sched_ext/root/ops)"
-[[ "$OPS" == "simple" || "$OPS" == "scx_simple" ]] || fail "expected simple ops, found $OPS"
-check_status enabled scx_simple "$EVIDENCE_DIR/status-scx_simple.json"
-echo "PASS: apply(scx_simple)"
-
-api_post /apply '{"policy":"scx_rusty","params":{}}' >"$EVIDENCE_DIR/apply-scx_rusty.json"
-cat "$EVIDENCE_DIR/apply-scx_rusty.json"
-check_apply_response "$EVIDENCE_DIR/apply-scx_rusty.json" scx_rusty
-[[ "$(cat /sys/kernel/sched_ext/state)" == "enabled" ]] || fail "kernel did not keep sched_ext enabled for scx_rusty"
-OPS="$(cat /sys/kernel/sched_ext/root/ops)"
-[[ "$OPS" == "rusty" || "$OPS" == "scx_rusty" ]] || fail "expected rusty ops, found $OPS"
-check_status enabled scx_rusty "$EVIDENCE_DIR/status-scx_rusty.json"
-echo "PASS: hot switch scx_simple -> scx_rusty"
+for policy in "${policies[@]}"; do
+    response="$EVIDENCE_DIR/apply-$policy.json"
+    api_post /apply "{\"policy\":\"$policy\",\"params\":{}}" >"$response"
+    cat "$response"
+    check_apply_response "$response" "$policy"
+    [[ "$(cat /sys/kernel/sched_ext/state)" == enabled ]] || fail "not enabled for $policy"
+    ops=$(cat /sys/kernel/sched_ext/root/ops)
+    [[ "${ops#scx_}" == "${policy#scx_}" ]] || fail "expected $policy, found $ops"
+    check_status enabled "$policy" "$EVIDENCE_DIR/status-$policy.json"
+    echo "PASS: apply($policy)"
+done
 
 api_post /unload '{}' >"$EVIDENCE_DIR/unload.json"
 cat "$EVIDENCE_DIR/unload.json"
