@@ -5,6 +5,8 @@ These tests never load a real BPF scheduler and do not require root.
 """
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -192,6 +194,50 @@ class ScxBackendTests(unittest.TestCase):
     def test_non_empty_params_and_unknown_policy_are_rejected(self):
         self.assertEqual(self.backend.apply("scx_simple", {"arbitrary": "value"})["error"]["code"], "E_PARAM")
         self.assertEqual(self.backend.apply("scx_lavd", {})["error"]["code"], "E_PARAM")
+
+    def test_lifecycle_evidence(self):
+        with self.assertLogs("ace.policy_service.scx", level="INFO") as logs:
+            self.backend.apply("scx_simple")
+            self.backend.apply("scx_rusty")
+            self.backend.unload()
+            self.backend.apply("scx_simple")
+            self.factory.fail_policies.add("scx_rusty")
+            self.backend.apply("scx_rusty")
+            self.factory.processes[-1].crash()
+            self.assertTrue(self.backend.status()["fallback"])
+            self.backend.apply("scx_simple")
+            self.backend.close()
+        events = [json.loads(r.getMessage()[10:]) for r in logs.records
+                  if r.getMessage().startswith("scx_event ")]
+        self.assertEqual([e["reason"] for e in events if e["event"] == "stop_requested"],
+                         ["switch", "unload", "switch", "shutdown"])
+        self.assertTrue(next(e for e in events if e["event"] == "rollback_result")["restored"])
+        fallback = [e for e in events if e["event"] == "fallback_observed"]
+        self.assertEqual(len(fallback), 1)
+        self.assertEqual(fallback[0]["observation"], "child_exited")
+        self.assertEqual(fallback[0]["exit_code"], 137)
+
+    def test_live_child_kernel_detach_is_distinct(self):
+        self.backend.apply("scx_simple")
+        self.state_file.write_text("disabled")
+        with self.assertLogs("ace.policy_service.scx", level="INFO") as logs:
+            self.assertTrue(self.backend.status()["fallback"])
+        self.assertIn('"observation": "kernel_disabled"', " ".join(logs.output))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_cpu_sampler_reads_live_threads_and_protects_evidence(self):
+        script = Path(__file__).resolve().parents[1] / "cpu_placement.py"
+        out = Path(self.tmp.name) / "sample.jsonl"
+        cmd = [sys.executable, str(script), "--pid", str(os.getpid()), "--seconds", "0.02",
+               "--output", str(out)]
+        subprocess.run(cmd, check=True)
+        records = [json.loads(line) for line in out.read_text().splitlines()]
+        self.assertEqual(records[0]["kind"], "host")
+        row = next(r for r in records[1]["threads"] if r["tid"] == os.getpid())
+        self.assertGreaterEqual(row["last_cpu"], 0)
+        self.assertTrue(row["allowed"])
+        self.assertEqual(records[-1]["never_sampled"], [])
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
 
     def test_process_termination_shares_one_deadline_for_term_and_kill(self):
         import subprocess
