@@ -1,6 +1,6 @@
 # eval/ — 评测与数据交付
 
-版本：2026-12-15；依据 `docs/methodology.md` v0.5、`docs/interface.md` v0.6 与 Issue #12。
+版本：2026-12-18；依据 `docs/methodology.md` v0.5、`docs/interface.md` v0.6 与 Issue #12/#20。
 
 本目录负责 workload 执行、原始数据整理、统计汇总和图表生成。性能结论必须来自可追溯的 `measured=true` 原始数据；skeleton 占位数据不得进入报告。详细操作步骤见 `eval/README-执行手册.md`。
 
@@ -46,14 +46,14 @@ L2-bare 的 CPU 拓扑、P-core cpuset、governor、turbo、SwapUsed 和 scx 版
 | 参数 | 含义 |
 | --- | --- |
 | `--profile l1/l2-bare/l2-vm` | 环境标签；旧值 `l3` 归一为 `l2-bare` 并告警，旧值 `l2` 拒绝（退出码 2）；real 模式下校验与本机形态一致 |
-| `--baseline a/b/c` | A=原生 EEVDF；B=固定 scx_rusty；C=openEuler 6.6 原生 EEVDF |
-| `--adaptive` | 检查 policy_service socket 并聚合已存在的 `run-rep-*` 摘要；不会自行启动 Agent |
+| `--baseline a/b/c` | A=原生 EEVDF；B=固定 scx_rusty；C=openEuler 6.6 原生 EEVDF（仅 6.6 内核 real 可跑，结果带 appendix 标记） |
+| `--adaptive` | 检查 policy_service socket；real 模式按 workload×rep 启动/停止 Agent（固定 `config/profiles/l2.yaml`，只传 `--log run-rep-<N>-<workload>/decisions.jsonl`），逐轮校验 `validate decisions` 与摘要门禁；skeleton 只检查 socket、不启动 Agent |
 | `--reps N` | 每个 workload 的重复轮数；正式矩阵为 5 |
 | `--mode skeleton/real` | skeleton 生成占位数据；real 才执行负载 |
 | `--cpuset LIST` | 现场确认的绑核集合；正式测试必须显式传入 |
 | `--duration SEC` / `--warmup SEC` | 连续型负载 60 s 稳态 + 10 s 预热（仅首轮）；throughput 按批次完成计时，不使用 `--duration` |
 
-脚本不会自动启动 nginx、Redis 或 Agent，必须按执行手册预先准备。基线 B 的固定 scheduler 由 harness 自动启动并只停止自己持有的 PID（需要 `SCX_BIN_DIR` 或 PATH 中的策略二进制与加载权限）；不接管外部 scheduler，不使用 `pkill`。
+脚本不会自动启动 nginx 或 Redis，必须按执行手册预先准备。基线 B 的固定 scheduler 与 adaptive real 模式的 Agent 由 harness 自动启动并只停止自己持有的 PID（需要相应权限/`SCX_BIN_DIR`）；不接管外部 scheduler，不使用 `pkill`。Agent 每个 workload×rep 单独启动，`AGENT_STEPS = WL_WARMUP + DURATION + 10`。
 
 ## 4. 结果目录（三目录布局）
 
@@ -63,13 +63,14 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 ├── parts/rep-<N>.json
 ├── raw/rep-<N>.json
 ├── summary.json
-└── run-rep-<N>/             仅 adaptive：{decisions.jsonl, agent-summary.json}
+└── run-rep-<N>-<workload>/  仅 adaptive real：{decisions.jsonl, agent-summary.json,
+                              lifecycle.json, agent.stdout.log, agent.stderr.log, validate.log}
 ~~~
 
 - 一次 `run_all.sh` 产出三个目录（latency / throughput / mixed 各一个）。
-- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset、build_tree 等。
+- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset、build_tree 等；`appendix` 标记是否仅兼容性附录（baseline=c 为 true）。
 - `parts/rep-<N>.json`：该轮该 workload 的原始结果；`raw/rep-<N>.json`：merge 后结果。
-- `summary.json`：测量状态、预期/实际轮数、各指标 median / IQR、`metric_labels`、固定变量状态和自适应摘要字段。
+- `summary.json`：测量状态、预期/实际轮数、各指标 median / IQR、`metric_labels`、固定变量状态、`appendix` 标记和自适应摘要字段。基线 C 的结果目录段为 `c-6.6-eevdf-appendix`，`appendix=true`，不得与 L2-bare 主数据合并。adaptive 的 invalid 轮次列入 `agent_invalid_rounds`，其 rep 列入 `reps_excluded_invalid` 并从性能均值与 Agent 聚合中排除（`agent_rounds_valid` 只计可并入轮次）。
 - 图表由 `plots/make_plots.py` 生成，不默认落在结果目录。
 - 当前 runner 不生成 `summary.csv`。
 
@@ -80,16 +81,17 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 3. 正式五轮须核对 `reps_found == reps_expected == 5`，且结果目录包含 fingerprint、raw、summary。
 4. 同时核对 `status=measured`、`measured=true`、`fixed_vars.applied`，并复核 kernel、distro、cpuset、governor、turbo。
 5. 自适应的 switch_count、degradation_rate、degraded、failed 只从 `agent-summary.json` 读取；缺失时为 null，不得推算。
-6. `run_all.sh --adaptive` 只检查 `/run/ace/policy.sock` 并聚合已有 `run-rep-<N>/agent-summary.json`；它不启动 Agent，也不代跑自适应端到端。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得按已验收处理。
-7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`validate decisions` 退出码为 0；rollbacks 大于 0 时需说明；提前停止（`windows < requested`）的轮次不得与完整轮次合并统计。
+6. `run_all.sh --adaptive --mode real` 在每个 workload×rep 前启动 Agent（`--profile config/profiles/l2.yaml --steps "$AGENT_STEPS" --interval 1 --log run-rep-<N>-<workload>/decisions.jsonl --quiet`）；workload 结束时 Agent 必须仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。随后逐轮执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足即写 `lifecycle.json` 标记 invalid，不入均值。skeleton 模式只检查 socket，不启动 Agent。trap 异常退出会向自建 Agent 发 SIGTERM。
+7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`windows == requested_windows`、`validate decisions` 退出码为 0，且 `lifecycle.json` 的 `round_status=ok`（无 lifecycle 的旧布局仅按摘要校验）；rollbacks 大于 0 时需说明；提前停止或 lifecycle invalid 的轮次不得与完整轮次合并统计。
 8. 所有项目记录 PASS / FAIL / BLOCKED、命令、关键输出和日志路径。未执行项写 BLOCKED。
 9. `run_all.sh` real 模式：`--baseline a` 要求 `/sys/kernel/sched_ext/state=disabled` 且无 owner，否则退出 3；`--baseline b` 由 harness 启动 `--policy` 并记录 PID，核对 `state=enabled` 与 `root/ops` 目标策略，结束时只停止自己的 PID；任一状态不符即退出 3，不接管、不 `pkill` 外部 scheduler。
+10. `--baseline c` real 模式仅在 openEuler 6.6 内核执行（非 6.6 退出 3）；结果目录段为 `c-6.6-eevdf-appendix`，`env-fingerprint.json` 与 `summary.json` 标记 `appendix=true`，不与 L2-bare 绝对值合并。
 
 ## 6. 三基线与角色
 
 - **A**：L2-bare openEuler 24.03-SP3 + 6.12.119，sched_ext 不加载，原生 EEVDF。
 - **B**：同一台 L2-bare 数据机固定 scx_rusty，全程不切换。
-- **C**：L2-stock openEuler 24.03-SP3 原生 6.6 EEVDF，仅作兼容性对照，不进入主性能结论。
+- **C**：L2-stock（或 6.6 VM）openEuler 24.03-SP3 原生 6.6 EEVDF，仅作兼容性对照，结果标记 `appendix=true`，不进入主性能结论，不与 L2-bare 绝对值合并。
 - **Adaptive**：L2-bare 上 Agent + policy_service 自适应切换，单独保留 Agent 摘要和 decisions 日志。
 
 角色边界按 Issue #12：C 负责 L2-bare 主数据、L2-vm 预演、采集与报告；A 负责 scx、A3 observer、D7 和内核问题；B 负责 L1、Agent 契约/单测、validate/replay 与证据审计。
@@ -98,8 +100,9 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 
 Agent 运行摘要采用 `docs/interface.md` schema 0.2。汇总时保留 `data_quality.verdict`、
 `data_quality.reasons` 与 `data_quality.reportable`；旧 schema 0.1 或缺少
-`data_quality` 的摘要不得当作完整样本。`summarize.py` 兼容每轮 `run-rep-<N>/agent-summary.json`
-与旧布局（结果目录根部、`run-01/`）；每个 workload 独立启停 Agent 的生命周期接线
-由 Issue #20 跟进，完成前不得声称 harness 已实现该能力。
+`data_quality` 的摘要不得当作完整样本。`summarize.py` 扫描每轮
+`run-rep-<N>-<workload>/agent-summary.json`（兼容 `run-rep-<N>/`、`run-01/` 与根目录旧布局），
+并读取可选 `lifecycle.json` 校验 Agent 存活/退出码/validate 结果；任一不满足的轮次列入
+`agent_invalid_rounds`，不进入均值。harness 已实现每个 workload×rep 独立启停 Agent 的生命周期（Issue #20 P0-1）。
 
 仓库 `results/` 当前只有 `.gitkeep`，尚无已提交的正式测量结果；不得据此声称性能矩阵已完成。

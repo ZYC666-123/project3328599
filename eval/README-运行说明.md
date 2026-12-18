@@ -217,11 +217,12 @@ run_all.sh 一次执行会顺序跑 latency、throughput、mixed 三类 workload
 sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh \
   --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET"
 
-# C：仅在 L2-stock（openEuler 原生 6.6）执行，作兼容性对照
+# C：仅在 L2-stock（openEuler 原生 6.6）执行，作兼容性对照；6.6 VM 用 --profile l2-vm
+# 非 6.6 内核 real 模式退出 3；结果目录段 c-6.6-eevdf-appendix，summary/fingerprint 标 appendix=true
 ./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET"
 ~~~
 
-基线 B 的 scheduler 由 harness 校验 `state=enabled` / `root/ops` 目标策略并在结束时只停止自己的 PID；不要手工 `pkill scx_*`。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6。
+基线 B 的 scheduler 由 harness 校验 `state=enabled` / `root/ops` 目标策略并在结束时只停止自己的 PID；不要手工 `pkill scx_*`。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6；C 的结果标记 `appendix=true`，不得与 L2-bare 主数据合并。
 
 ### 自适应运行说明
 
@@ -231,7 +232,9 @@ ACE_POLICY_SOCK=/run/ace/policy.sock \
   --mode real --reps 5 --cpuset "$P_CPUSET"
 ~~~
 
-当前 run_all.sh --adaptive 只检查 Unix socket 并聚合已存在的 run-rep-<N>/agent-summary.json，不会启动 Agent，也不会代跑自适应端到端。须按 docs/interface.md v0.6 §6.3 单独运行 Agent 并保留每轮 run-rep-<N>/agent-summary.json（旧布局：结果目录根部或 run-01/ 仍兼容）。若缺失，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；提前停止（windows < requested）的轮次不是完整样本，不得与完整轮次合并统计。自适应端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得按已验收处理；单独 70 窗口 D7 smoke 不等于完整性能矩阵。
+run_all.sh --adaptive --mode real 现在按 workload×rep 自动启动/停止 Agent：只传 `--log run-rep-<N>-<workload>/decisions.jsonl`，profile 固定 `config/profiles/l2.yaml`，`AGENT_STEPS = WL_WARMUP + DURATION + 10`。workload 结束时检查 Agent 仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。每轮执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写 `lifecycle.json` 标记该轮 invalid，不得进入均值。trap 异常退出会向自建 Agent 发 SIGTERM。skeleton 模式只检查 socket、不启动 Agent。
+
+汇总仍兼容旧布局（结果目录根部、`run-01/`、`run-rep-<N>/`）；若缺失摘要，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；提前停止（windows < requested）或 lifecycle invalid 的轮次不是完整样本，不得与完整轮次合并统计；汇总会把 invalid 轮对应 rep 记入 `reps_excluded_invalid`，从性能均值与 Agent 聚合中排除。单独 70 窗口 D7 smoke 不等于完整性能矩阵。
 
 ## 7. L3 跨发行版附录（仅 1 workload × 1 次）
 
@@ -296,7 +299,7 @@ PY
 ## 10. 当前已知限制
 
 1. run_all.sh 的 --profile 取值为 l1 / l2-bare / l2-vm；real 模式下校验与 systemd-detect-virt 一致，不符即 E_PROFILE（退出码 3）。旧值 l3 按 l2-bare 处理并告警，旧值 l2 直接拒绝（退出码 2）。
-2. run_all.sh --adaptive 不启动 Agent；没有 agent-summary.json 时 switch_count/degraded/failed 为 null，reportable/agent_reportable=false。
+2. run_all.sh --adaptive 在 skeleton 模式不启动 Agent；real 模式按 workload×rep 自动启停 Agent 并写 `lifecycle.json`。没有 agent-summary.json 时 switch_count/degraded/failed 为 null，reportable/agent_reportable=false。
 3. throughput runner 的 jobs 取 `--cpuset` 内的逻辑 CPU 数，与绑定集合一致；正式测试前核对 stdout 中的 `jobs=`，不得沿用全机核数。
 4. mixed runner 实际输出 redis_p50_us，不能将其写作 p99。
 5. 当前 runner 不生成 summary.csv，以 summary.json 和实际生成的 PNG 为准。

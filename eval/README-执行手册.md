@@ -357,16 +357,17 @@ cd <仓库目录>
 # 不手工 `sudo scx_rusty &`，不 `pkill`；需要 root/加载权限以及 PATH 或 SCX_BIN_DIR 中有 scx_rusty
 sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh   --profile l2-bare --baseline b --mode real --reps 5
 
-# 基线 C：openEuler 原生 6.6 EEVDF（L2-stock 兼容性对照，需以 6.6 启动项进入）
+# 基线 C：openEuler 原生 6.6 EEVDF（仅 L2-stock/6.6 VM 兼容性附录；非 6.6 内核退出 3）
+# 6.6 裸机用 --profile l2-bare；6.6 虚机用 --profile l2-vm
 ./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5
 
 # 自适应策略（第四条被测对象，需 policy_service 已监听 /run/ace/policy.sock）
 ./eval/run_all.sh --profile l2-bare --baseline b --adaptive --mode real --reps 5
 ```
 
-基线 C 的 6.6 只作兼容性对照，不进主结论；若只能在虚机跑，须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
+基线 C 的 6.6 只作兼容性对照，不进主结论；real 模式要求内核为 6.6，否则退出 3。结果目录段为 `c-6.6-eevdf-appendix`，`env-fingerprint.json` 与 `summary.json` 标记 `appendix=true`，不得与 L2-bare 主数据合并；若只能在虚机跑，还须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
 
-`--adaptive` 边界：当前 `run_all.sh` 只检查 `policy_service` socket，并聚合已存在的 `run-*/agent-summary.json`（每轮一个目录，兼容 `run-01` 与 `run-rep-<N>`）；它**不会启动 Agent，也不代跑自适应端到端**。端到端时序与轮次由 Issue #20 跟进，Issue #20 关闭前不得把 adaptive 结果按已验收处理。
+`--adaptive` 行为：real 模式下 harness 在每个 workload×rep 前启动 `python3 -m agent.cli run --profile config/profiles/l2.yaml --steps "$AGENT_STEPS" --interval 1 --log "$OUT/run-rep-<N>-<workload>/decisions.jsonl" --quiet`（只传 `--log`，`AGENT_STEPS = WL_WARMUP + DURATION + 10`）。workload 运行结束时检查 Agent 仍存活，随后 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。再执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写入 `lifecycle.json` 标记该轮 invalid，不得进入均值。trap 异常退出会向自建 Agent 发 SIGTERM，不留进程。skeleton 模式只检查 socket，不启动 Agent。
 
 单档预计耗时：latency 与 mixed 各 `10s 预热 + 60s 稳态`，throughput 每轮约 3 s（含首轮预热，随源码树规模变化），5 轮合计约 12 分钟；四档合计约 50 分钟。
 
@@ -381,15 +382,20 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 ├── env-fingerprint.json     环境指纹（内核、CPU 型号、绑核、固定变量是否生效）
 ├── raw/rep-<N>.json         单轮该 workload 的原始数据（5 轮即 5 份）
 ├── parts/rep-<N>.json       该轮 workload 发射器的原始输出（raw 的上游，保留备查）
-├── run-<轮次>/              仅 adaptive 轮次：该轮的 Agent 证据（`run-01` 或 `run-rep-<N>` 均可，汇总按 `run-*` 扫描）
+├── run-rep-<N>-<workload>/  仅 adaptive real：该轮 Agent 证据（汇总按 `run-*` 扫描，兼容旧 `run-01`/`run-rep-<N>`）
 │   ├── decisions.jsonl      该轮决策日志（validate decisions 校验）
-│   └── agent-summary.json   该轮运行摘要（schema 0.2，含 data_quality）
+│   ├── agent-summary.json   该轮运行摘要（schema 0.2，含 data_quality）
+│   ├── lifecycle.json       Agent 存活/退出码/validate/摘要门禁；round_status=ok|invalid
+│   ├── agent.stdout.log     Agent 标准输出
+│   ├── agent.stderr.log     Agent 标准错误（failed 时保留排查）
+│   └── validate.log         validate decisions 输出
 ├── summary.json             跨轮汇总（中位数 + IQR + agent_rounds 等）
 └── *.png                    该 workload 的图
 ```
 
 **一次 `run_all.sh` 产出 3 个目录**（延迟 / 吞吐 / 混合各一个），不是 1 个。
 每个目录自带 `env-fingerprint.json`，三个 workload 的指纹应一致；不一致说明中途环境变了。
+adaptive 的 invalid 轮次列入 `agent_invalid_rounds` 并通过 `reps_excluded_invalid` 从均值与 Agent 聚合中排除；`agent_rounds_valid` 只计可并入轮次。
 
 目录名最后一段 `<policy-or-adaptive>` 同时标明基线：
 
@@ -397,7 +403,7 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 |---|---|---|
 | A | `a-eevdf` | sched_ext 不加载（原生 EEVDF） |
 | B | `b-<policy>` | 固定单策略，默认 `b-scx_rusty`，可用 `--policy` 改 |
-| C | `c-6.6-eevdf` | openEuler 6.6 默认内核 |
+| C | `c-6.6-eevdf-appendix` | openEuler 6.6 默认内核（仅附录，summary/fingerprint 标 `appendix=true`） |
 | adaptive | `adaptive` | 加 `--adaptive` 时为该值 |
 
 ---
@@ -599,4 +605,5 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | 2026-12-14 22:30 | `mixed` 按其真实行为改写（**不改指标键、不改产物格式**）：① 文档原写"mixed 也是预热 10 s + 稳态 60 s"，实际 redis 半边无预热、时长由 `-n` 决定，改为 §5 的三窗口对照表（`T_sb` / `T_r` / 重叠段），并写明 `ctx_switch_count` 覆盖全窗口、含 sysbench 单负载段、重叠段无采样点因而不可拆分，只能作趋势参考；② `redis-benchmark -n` 是**每测试项**次数（`-t set,get` 合计 2M），此前按 1M 理解；③ 解析器改为按 `SET:`/`GET:` 前缀分别取值，**缺 GET 行即 `E_PARSE`**（原实现取最后一行，GET 缺失或 `p50=-nan` 时会静默把 SET 数值记成 GET），SET 数值打到 stderr 供交叉核对；④ 删除 docstring 里非 `-q` 真实格式的示例行，`mixed.sh` 头注释的"p99"改为 p50。固定窗口与 SET/GET 分字段属口径变更，待团队确认 |
 | 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，需团队确认）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
 | 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 版本记录改为 banner 版本行 + 二进制 `sha256:<前12位>`（不判 `--version` 退出码，取输出里第一条 `wrk` 开头的 banner）；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-*` 每轮摘要（`run-01` / `run-rep-<N>`），不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用；⑥ `summarize.py` 每轮摘要扫描由 `run-rep-*` 放宽为 `run-*`（以含 `agent-summary.json` 或 `decisions.jsonl` 的目录为轮次目录，无关目录不计） |
+| 2026-12-18 | #20 P0-1/P0-2：adaptive real 每 workload×rep 自动启停 Agent，落 `run-rep-<N>-<workload>/`，记录 `lifecycle.json`（存活/退出码/validate/摘要门禁），invalid 轮不入均值；基线 C 仅 6.6、目录段加 `-appendix`、fingerprint/summary 标 `appendix=true`；schema/旧布局兼容不变 |
 | 2026-12-18 | Issue #12/#20 口径与基线状态检查：latency 字段 `timeout_rate` → `error_rate = non2xx / requests`，新增 `socket_timeout_count`（解析 wrk2 `Socket errors`）；`run_all.sh` real 模式新增基线 A `sched_ext=disabled` 检查、基线 B 自动启动/校验/仅停止自己 PID 的 `--policy` 调度器；fingerprint 新增 `sched_ext_ops` / `target_policy`；mixed v1 与系统干扰项目标状态写入 methodology |

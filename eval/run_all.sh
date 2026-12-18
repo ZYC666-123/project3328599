@@ -9,7 +9,8 @@
 #
 # 结果目录（methodology §8）: results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 #   每个 workload 一个目录，raw/ 放该 workload 的 N 次原始数据；
-#   adaptive 轮次另有 run-rep-<N>/ 放该轮的 decisions.jsonl 与 agent-summary.json。
+#   adaptive 轮次另有 run-rep-<N>-<workload>/ 放该轮的 decisions.jsonl、
+#   agent-summary.json、lifecycle.json 与 Agent 日志。
 #
 # skeleton  只验证参数 / 流程 / 结果目录格式；所有数据 measured=false，不进入报告。
 # real      执行真实负载并采集数据；依赖缺失则失败退出，绝不产出伪数据。
@@ -52,8 +53,11 @@ usage() {
   --baseline a|b|c       a=原生 EEVDF；b=固定单策略；c=openEuler 6.6 默认内核
                          real 模式下：A 要求 sched_ext 初始 disabled 且无 owner；
                          B 由脚本启动/停止自己持有的 --policy（默认 scx_rusty），
-                         不接管、不 pkill 外部 scheduler；结束自动停自己的 PID
-  --adaptive             启用自适应策略（连接 policy_service，统计切换次数）
+                         不接管、不 pkill 外部 scheduler；结束自动停自己的 PID；
+                         C 仅在 6.6 内核执行并标记 appendix=true（目录名带 appendix），
+                         不与 L2-bare 主数据合并
+  --adaptive             启用自适应策略（连接 policy_service）；real 模式按
+                         workload×rep 启动/停止 Agent，并逐轮校验摘要/日志
   --policy NAME          基线 b 固定的策略名，默认 scx_rusty（写入目录名与指纹）
   --reps N               重复轮次，默认 5
   --mode skeleton|real   skeleton=占位数据（默认）；real=真实测量
@@ -72,11 +76,13 @@ usage() {
     两类都在 .gitignore 的 results/ 排除范围内，均不入库
     内部: raw/rep-<N>.json、parts/rep-<N>.json、summary.json、env-fingerprint.json
           rep-<N>-*.png（make_plots.py 产出）
-    adaptive 轮次另有 run-rep-<N>/{decisions.jsonl,agent-summary.json}
+    adaptive real 轮次另有 run-rep-<N>-<workload>/:
+      decisions.jsonl、agent-summary.json、lifecycle.json、
+      agent.stdout.log、agent.stderr.log、validate.log
 
 退出码: 0 成功；2 参数错误
         3 real 模式依赖/内核状态不符（profile 与机器形态不符、adaptive 缺 policy socket、
-          baseline A/B sched_ext 状态不符或基线 B 调度器启动失败）
+          baseline A/B sched_ext 状态不符或基线 B 调度器启动失败、baseline C 非 6.6 内核）
         4 负载依赖缺失 / 编译源树不存在（E_DEPENDENCY、E_SRCTREE）
         5 负载执行失败（warmup / build / clean / wrk2 / redis / sysbench）
         6 负载输出解析失败（E_PARSE，工具版本与预期不符）
@@ -201,8 +207,22 @@ assert_profile_matches_host() {
   return 3
 }
 
+assert_baseline_c_host() {
+  local rel
+  rel="$(uname -r 2>/dev/null || true)"
+  if [[ "$rel" != "6.6" && "$rel" != 6.6.* ]]; then
+    echo "E_BASELINE_C: --baseline c 仅在 openEuler 6.6（L2-stock/L2-vm）执行；当前内核 '$rel'" >&2
+    echo "  6.12 主环境请用 --baseline a 或 b；基线 C 仅作 appendix，不与 L2-bare 主数据合并" >&2
+    return 3
+  fi
+  return 0
+}
+
 if [[ "$MODE" == "real" ]]; then
   assert_profile_matches_host || exit 3
+  if [[ "$ADAPTIVE" -eq 0 && "$BASELINE" == "c" ]]; then
+    assert_baseline_c_host || exit 3
+  fi
 else
   echo "  [info] skeleton: virtualization=$(virt_of_host)（不校验 profile 与形态是否一致）"
 fi
@@ -210,17 +230,18 @@ fi
 # ---------- 结果目录命名 ----------
 # methodology §8: results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 # <policy-or-adaptive> 段同时承担基线标识，基线信息不丢：
-#   a-eevdf      基线 A（sched_ext 不加载）
-#   b-<policy>   基线 B（固定单策略，默认 b-scx_rusty）
-#   c-6.6-eevdf  基线 C（openEuler 6.6 默认内核）
-#   adaptive     自适应轮次
+#   a-eevdf                 基线 A（sched_ext 不加载）
+#   b-<policy>              基线 B（固定单策略，默认 b-scx_rusty）
+#   c-6.6-eevdf-appendix    基线 C（openEuler 6.6 默认内核，仅附录）
+#   adaptive                自适应轮次
+APPENDIX=0
 if [[ "$ADAPTIVE" -eq 1 ]]; then
   POLICY_TAG="adaptive"
 else
   case "$BASELINE" in
     a) POLICY_TAG="a-eevdf" ;;
     b) POLICY_TAG="b-${POLICY}" ;;
-    c) POLICY_TAG="c-6.6-eevdf" ;;
+    c) POLICY_TAG="c-6.6-eevdf-appendix"; APPENDIX=1 ;;
   esac
 fi
 
@@ -241,6 +262,8 @@ SCHED_EXT_DIR="${ACE_SCHED_EXT_DIR:-/sys/kernel/sched_ext}"
 SCHED_OWNER_PID=""
 SCHED_OWNER_DIR=""
 SCHED_OWNER_LOG=""
+ADAPTIVE_PID=""
+ADAPTIVE_STOP_RC=0
 
 read_sched_ext_state() {
   if [[ ! -r "$SCHED_EXT_DIR/state" ]]; then
@@ -399,7 +422,139 @@ stop_baseline_b_scheduler() {
   return 3
 }
 
+# ---------- adaptive Agent 生命周期（每个 workload × rep 一份） ----------
+pid_is_alive() {
+  local pid="${1:-}" st
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  # 已退出但尚未 wait 的子进程是 zombie，kill -0 仍成功；必须看进程状态。
+  st="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ -z "$st" || "$st" != Z* ]]
+}
+
+start_adaptive_agent() {
+  local round_dir="$1" steps="$2"
+  mkdir -p "$round_dir"
+  (
+    cd "$ROOT"
+    exec "$PY" -m agent.cli run \
+      --profile config/profiles/l2.yaml \
+      --steps "$steps" --interval 1 \
+      --log "$round_dir/decisions.jsonl" --quiet
+  ) >"$round_dir/agent.stdout.log" 2>"$round_dir/agent.stderr.log" &
+  ADAPTIVE_PID=$!
+  echo "  adaptive Agent started: pid=$ADAPTIVE_PID steps=$steps profile=config/profiles/l2.yaml log=$round_dir/decisions.jsonl"
+}
+
+stop_adaptive_agent() {
+  local pid="${ADAPTIVE_PID:-}"
+  local i
+  ADAPTIVE_STOP_RC=0
+  if [[ -z "$pid" ]]; then
+    return 0
+  fi
+  ADAPTIVE_PID=""
+  if pid_is_alive "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for i in $(seq 1 100); do
+      pid_is_alive "$pid" || break
+      sleep 0.1
+    done
+    if pid_is_alive "$pid"; then
+      echo "  [warn] adaptive Agent pid=$pid did not exit after SIGTERM; sending SIGKILL" >&2
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  # 不能放进 $(...) 调用：命令替换会开子 shell，wait 拿不到父 shell 的子进程。
+  wait "$pid" 2>/dev/null || ADAPTIVE_STOP_RC=$?
+  return 0
+}
+
+finalize_adaptive_round() {
+  local round_dir="$1" alive="$2" steps="$3" exit_code="$4"
+  local validate_rc=0 result
+  ( cd "$ROOT" && "$PY" -m agent.cli validate decisions "$round_dir/decisions.jsonl" ) \
+    >"$round_dir/validate.log" 2>&1 || validate_rc=$?
+  result="$("$PY" - "$round_dir/lifecycle.json" "$round_dir/agent-summary.json" "$round_dir" "$alive" "$exit_code" "$validate_rc" "$steps" <<'PY'
+import json
+import os
+import sys
+
+out, summary_path, round_dir, alive, exit_code, validate_rc, steps = sys.argv[1:]
+alive = alive == "1"
+exit_code = int(exit_code)
+validate_rc = int(validate_rc)
+reasons = []
+if not alive:
+    reasons.append("Agent 在 workload 结束时已不在运行")
+if exit_code == 130:
+    reasons.append("Agent interrupted (exit 130)")
+elif exit_code != 0:
+    reasons.append("Agent failed (exit %d); see agent.stderr.log" % exit_code)
+if validate_rc != 0:
+    reasons.append("validate decisions exited %d; see validate.log" % validate_rc)
+
+summary_ok = False
+summary_reasons = []
+try:
+    with open(summary_path, encoding="utf-8") as f:
+        doc = json.load(f)
+except Exception as exc:
+    summary_reasons.append("agent-summary.json missing or unreadable: %s" % exc)
+else:
+    dq = doc.get("data_quality") or {}
+    if doc.get("windows") != dq.get("requested_windows"):
+        summary_reasons.append(
+            "windows=%r != data_quality.requested_windows=%r"
+            % (doc.get("windows"), dq.get("requested_windows")))
+    if dq.get("reportable") is not True:
+        summary_reasons.append("data_quality.reportable=%r" % (dq.get("reportable"),))
+    if doc.get("failed") != 0:
+        summary_reasons.append("failed=%r" % (doc.get("failed"),))
+    if doc.get("degraded") is not False:
+        summary_reasons.append("degraded=%r" % (doc.get("degraded"),))
+    summary_ok = not summary_reasons
+reasons.extend(summary_reasons)
+
+if exit_code == 0:
+    exit_status = "ok"
+elif exit_code == 130:
+    exit_status = "interrupted"
+else:
+    exit_status = "failed"
+round_status = "ok" if not reasons else "invalid"
+lifecycle = {
+    "schema_version": "0.1",
+    "round": os.path.basename(round_dir.rstrip(os.sep)),
+    "agent_profile": "config/profiles/l2.yaml",
+    "agent_steps": int(steps),
+    "agent_alive_at_workload_end": alive,
+    "agent_exit_code": exit_code,
+    "exit_status": exit_status,
+    "validate_decisions_exit_code": validate_rc,
+    "summary_ok": summary_ok,
+    "summary_reasons": summary_reasons,
+    "round_status": round_status,
+    "invalid_reasons": reasons,
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(lifecycle, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+if reasons:
+    print("invalid: " + "; ".join(reasons))
+else:
+    print("ok")
+PY
+)"
+  if [[ "$result" == "ok" ]]; then
+    echo "  adaptive round ok: $round_dir (exit=0 validate=0)"
+  else
+    echo "  [warn] adaptive round $round_dir $result" >&2
+  fi
+}
+
 cleanup_on_exit() {
+  stop_adaptive_agent || true
   stop_owned_scheduler
 }
 trap cleanup_on_exit EXIT
@@ -502,7 +657,8 @@ for WL in latency throughput mixed; do
   "$PY" "$ROOT/eval/summarize.py" fingerprint \
     --out "$OUT/env-fingerprint.json" \
     --profile "$PROFILE" --baseline "$BASELINE" --reps "$REPS" --mode "$MODE" \
-    --cpuset "$CPUSET" --policy "$POLICY_TAG" --target-policy "$TARGET_POLICY"
+    --cpuset "$CPUSET" --policy "$POLICY_TAG" --target-policy "$TARGET_POLICY" \
+    --appendix "$APPENDIX"
 
   for REP in $(seq 1 "$REPS"); do
     assert_baseline_state || exit 3
@@ -514,6 +670,12 @@ for WL in latency throughput mixed; do
     # 跳过继续跑后面两个负载只会把白跑时间拉长，而缺一轮的数据本来就要重跑。
     # 但原来直接退出只留一个退出码，回终端后不知道停在哪、哪些目录已经产出了。
     # 下面只补一段 stderr 摘要，不改 fail-fast 语义、不重试、不跳过。
+    ROUND_DIR=""
+    if [[ "$ADAPTIVE" -eq 1 && "$MODE" == "real" ]]; then
+      ROUND_DIR="$OUT/run-rep-${REP}-${WL}"
+      AGENT_STEPS=$((WL_WARMUP + DURATION + 10))
+      start_adaptive_agent "$ROUND_DIR" "$AGENT_STEPS"
+    fi
     WL_RC=0
     bash "$ROOT/eval/workloads/$WL.sh" \
       --out "$OUT/parts/rep-${REP}.json" \
@@ -521,12 +683,24 @@ for WL in latency throughput mixed; do
       --mode "$MODE" --duration "$DURATION" --warmup "$WL_WARMUP" \
       --cpuset "$CPUSET" || WL_RC=$?
     if [[ "$WL_RC" -ne 0 ]]; then
+      if [[ -n "${ADAPTIVE_PID:-}" ]]; then
+        stop_adaptive_agent || true
+      fi
       echo >&2
       echo "[fail] workload=$WL rep=$REP 退出码=$WL_RC" >&2
       echo "       本次已完成 $DONE_WL/3 个 workload（顺序 latency -> throughput -> mixed）" >&2
       echo "       失败这一轮没有写 parts/raw，不存在 measured=false 的占位记录；" >&2
       echo "       重跑前先看 $WL 目录下是否残留上一批的 raw/，避免混淆" >&2
       exit "$WL_RC"
+    fi
+    if [[ "$ADAPTIVE" -eq 1 && "$MODE" == "real" ]]; then
+      AGENT_ALIVE=0
+      if pid_is_alive "$ADAPTIVE_PID"; then
+        AGENT_ALIVE=1
+      fi
+      stop_adaptive_agent
+      AGENT_RC="$ADAPTIVE_STOP_RC"
+      finalize_adaptive_round "$ROUND_DIR" "$AGENT_ALIVE" "$AGENT_STEPS" "$AGENT_RC"
     fi
     assert_baseline_state || exit 3
     "$PY" "$ROOT/eval/summarize.py" merge --dir "$OUT" --rep "$REP"
@@ -535,7 +709,7 @@ for WL in latency throughput mixed; do
 
   echo "[3/3] summary + plots ($WL)"
   # docs/interface.md §6：自适应轮次需 degraded=false、failed=0 且 decisions.jsonl 通过 validate。
-  # 每轮一份日志（run-rep-<N>/）：全部通过传 0，任一失败传 1，一份都没有则不传，
+  # 每轮一份日志（run-rep-<N>-<workload>/）：全部通过传 0，任一失败传 1，一份都没有则不传，
   # 由汇总侧把 reportable 置 false 并标 reportable_unverified。
   DEC_ARG=()
   if [[ "$ADAPTIVE" -eq 1 ]]; then
@@ -563,7 +737,7 @@ for WL in latency throughput mixed; do
 
   "$PY" "$ROOT/eval/summarize.py" summary --dir "$OUT" --reps "$REPS" \
     --adaptive "$ADAPTIVE" --cpuset "$CPUSET" --fixed-applied "$FIXED_APPLIED" \
-    --fixed-notes "$FIXED_NOTES" --workload "$WL" "${DEC_ARG[@]}"
+    --fixed-notes "$FIXED_NOTES" --workload "$WL" --appendix "$APPENDIX" "${DEC_ARG[@]}"
   "$PY" "$ROOT/eval/plots/make_plots.py" --dir "$OUT"
 done
 
@@ -580,4 +754,7 @@ if [[ "$MODE" == "skeleton" ]]; then
   echo "状态: skeleton / measured=false - 全部为占位数据，不可写入报告"
 else
   echo "状态: real - 请核对各目录 env-fingerprint.json 的 applied=$FIXED_APPLIED 后再引用数据"
+  if [[ "$APPENDIX" -eq 1 ]]; then
+    echo "状态: baseline=c appendix=true - 仅兼容性附录，不与 L2-bare 主数据合并"
+  fi
 fi

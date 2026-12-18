@@ -8,8 +8,10 @@
 
 数据真实性约定:
   - 只有全部 part 均为 measured=true 时，汇总量才写入数值；否则 status=placeholder 且数值为 null。
-  - 自适应运行的切换次数与退化标记取自 run-*/agent-summary.json（run-01、run-rep-N 等）
-    （docs/interface.md §6.2），该文件缺失时字段置 null 并记录原因，不由本脚本推算或补造。
+  - 自适应运行的切换次数与退化标记取自 run-*/agent-summary.json（run-01、
+    run-rep-<N>、run-rep-<N>-<workload> 等）（docs/interface.md §6.2），该文件缺失时
+    字段置 null 并记录原因，不由本脚本推算或补造；存在 run-*/lifecycle.json 时
+    同时校验 Agent 存活、退出码、validate 退出码与摘要门禁。
 
 依据: 团队仓 eval/README.md 数据格式 与 docs/methodology.md v0.5 第 8 节。
 """
@@ -678,6 +680,7 @@ def cmd_fingerprint(args):
         "cpuset_matches_detected": _cp_match,
         "profile": args.profile,
         "baseline": args.baseline,
+        "appendix": bool(getattr(args, "appendix", 0) or args.baseline == "c"),
         # 目录名 <policy-or-adaptive> 段的实际值（a-eevdf / b-scx_rusty / adaptive…），
         # 让指纹能自证该目录属于哪条基线，不必反推目录名。
         "policy_or_adaptive": policy_or_adaptive,
@@ -796,13 +799,34 @@ def _round_item_from_doc(name, doc):
     }
 
 
+def _attach_lifecycle(item, round_dir):
+    """附加 harness 写入的 run-*/lifecycle.json（旧布局没有该文件时跳过）。"""
+    path = os.path.join(round_dir, "lifecycle.json")
+    if not os.path.exists(path):
+        return item
+    try:
+        lc = read_json(path)
+    except Exception as exc:
+        lc = {"round_status": "invalid",
+              "invalid_reasons": ["lifecycle.json unreadable: %s" % exc]}
+    item["lifecycle_found"] = True
+    item["lifecycle_status"] = lc.get("round_status")
+    item["agent_alive_at_workload_end"] = lc.get("agent_alive_at_workload_end")
+    item["agent_exit_code"] = lc.get("agent_exit_code")
+    item["agent_exit_status"] = lc.get("exit_status")
+    item["validate_decisions_exit_code"] = lc.get("validate_decisions_exit_code")
+    item["lifecycle_invalid_reasons"] = lc.get("invalid_reasons") or []
+    return item
+
+
 def scan_agent_rounds(result_dir):
     """扫描 run-*/agent-summary.json，产出 #20 P0-3 要求的每轮字段。
 
-    轮次目录名兼容 run-01（interface 示例）与 run-rep-<N>（本仓）；只有含
-    agent-summary.json 或 decisions.jsonl 的 run-* 目录才算一个轮次目录，
-    无关的 run-* 目录不计。每轮一个目录是 methodology v0.5 §8 与 issue #20 P0-1
-    的布局。摘要缺失的轮次如实记 found=false，不推算、不补造。
+    轮次目录名兼容 run-01（interface 示例）、run-rep-<N>（旧本仓）与
+    run-rep-<N>-<workload>（#20 P0-1）；只有含 agent-summary.json 或
+    decisions.jsonl 的 run-* 目录才算一个轮次目录，无关的 run-* 目录不计。
+    每轮一个目录是 methodology v0.5 §8 与 issue #20 P0-1 的布局。摘要缺失的
+    轮次如实记 found=false，不推算、不补造；lifecycle.json 若存在则一并读取。
     """
     rounds = []
     for d in sorted(glob.glob(os.path.join(result_dir, "run-*"))):
@@ -813,38 +837,52 @@ def scan_agent_rounds(result_dir):
         if not os.path.exists(path):
             if not os.path.exists(os.path.join(d, "decisions.jsonl")):
                 continue
-            rounds.append({"round": name, "found": False})
-            continue
-        try:
-            rounds.append(_round_item_from_doc(name, read_json(path)))
-        except Exception as exc:
-            rounds.append({"round": name, "found": False, "error": str(exc)})
+            item = {"round": name, "found": False}
+        else:
+            try:
+                item = _round_item_from_doc(name, read_json(path))
+            except Exception as exc:
+                item = {"round": name, "found": False, "error": str(exc)}
+        rounds.append(_attach_lifecycle(item, d))
     return rounds
 
 
 def judge_round(item):
     """判定单轮能否并入完整样本，返回原因列表（空列表=可并入）。
 
-    判据来自 docs/interface.md §6.2，本函数只做机械比对，不改阈值：
-    schema 必须 0.2、reportable=true、failed=0、degraded=false，
-    且 windows 不得少于 requested_windows（少即提前停止）。
+    判据来自 docs/interface.md §6.2 与 issue #20 P0-1，本函数只做机械比对，
+    不改阈值：schema 必须 0.2、reportable=true、failed=0、degraded=false，
+    且 windows 必须等于 requested_windows；存在 lifecycle.json 时还要求
+    workload 结束时 Agent 存活、Agent 退出码为 0、validate decisions 退出码为 0。
     """
     reasons = []
     if not item.get("found"):
         reasons.append("agent-summary.json missing or unreadable")
-        return reasons
-    if item.get("schema_version") != "0.2":
-        reasons.append("schema_version=%s（需 0.2，旧摘要不得当完整样本）"
-                       % item.get("schema_version"))
-    if item.get("reportable") is not True:
-        reasons.append("data_quality.reportable=%s" % item.get("reportable"))
-    if item.get("failed"):
-        reasons.append("failed=%s" % item.get("failed"))
-    if item.get("degraded") is True:
-        reasons.append("degraded=true")
-    requested, windows = item.get("requested_windows"), item.get("windows")
-    if isinstance(requested, int) and isinstance(windows, int) and windows < requested:
-        reasons.append("windows %d < requested %d（提前停止）" % (windows, requested))
+    else:
+        if item.get("schema_version") != "0.2":
+            reasons.append("schema_version=%s（需 0.2，旧摘要不得当完整样本）"
+                           % item.get("schema_version"))
+        if item.get("reportable") is not True:
+            reasons.append("data_quality.reportable=%s" % item.get("reportable"))
+        if item.get("failed"):
+            reasons.append("failed=%s" % item.get("failed"))
+        if item.get("degraded") is True:
+            reasons.append("degraded=true")
+        requested, windows = item.get("requested_windows"), item.get("windows")
+        if isinstance(requested, int) and isinstance(windows, int):
+            if windows < requested:
+                reasons.append("windows %d < requested %d（提前停止）"
+                               % (windows, requested))
+            elif windows != requested:
+                reasons.append("windows %d != requested %d" % (windows, requested))
+    if item.get("lifecycle_found"):
+        lc_reasons = item.get("lifecycle_invalid_reasons") or []
+        for reason in lc_reasons:
+            text = "lifecycle: %s" % reason
+            if text not in reasons:
+                reasons.append(text)
+        if item.get("lifecycle_status") != "ok" and not lc_reasons:
+            reasons.append("lifecycle: round_status=%s" % item.get("lifecycle_status"))
     return reasons
 
 
@@ -856,6 +894,17 @@ def cmd_summary(args):
     docs = [read_json(p) for p in files]
     measured = all(d.get("measured") is True for d in docs)
 
+    # adaptive 轮次若 lifecycle/摘要判定 invalid，对应 rep 不进入性能均值。
+    adaptive_invalid_reps = set()
+    if getattr(args, "adaptive", 0):
+        for item in scan_agent_rounds(args.dir):
+            if judge_round(item):
+                name = item.get("round") or ""
+                if name.startswith("run-rep-"):
+                    num = name[len("run-rep-"):].split("-", 1)[0]
+                    if num.isdigit():
+                        adaptive_invalid_reps.add(int(num))
+
     # 分两路收：数值进 buckets 做 median/IQR，非数值（口径标记类，如
     # cpu_util_scope="system-wide"）进 labels 原样保留。不能把非数值丢进 buckets：
     # 它会被 numeric 过滤掉，变成一个 median=null / n=0 的空桶，"system-wide" 这个
@@ -865,6 +914,12 @@ def cmd_summary(args):
     labels = {}
     seen = set()
     for doc in docs:
+        if adaptive_invalid_reps:
+            try:
+                if int(doc.get("rep")) in adaptive_invalid_reps:
+                    continue
+            except (TypeError, ValueError):
+                pass
         for wl_name, wl in doc.get("workloads", {}).items():
             for key, val in wl.get("metrics", {}).items():
                 mkey = "%s.%s" % (wl_name, key)
@@ -917,6 +972,7 @@ def cmd_summary(args):
     agent_data_quality_reasons = None
     rounds = []
     invalid_rounds = []
+    valid_rounds = []
     if getattr(args, "adaptive", 0):
         rounds = scan_agent_rounds(args.dir)
         if not rounds:
@@ -934,37 +990,44 @@ def cmd_summary(args):
                 if item["invalid_reasons"]:
                     invalid_rounds.append(item["round"])
             found = [r for r in rounds if r.get("found")]
+            valid_rounds = [r for r in found if not r.get("invalid_reasons")]
             rounds_note = ("run-*/agent-summary.json: %d 轮，可并入 %d 轮"
-                           % (len(rounds), len(rounds) - len(invalid_rounds)))
+                           % (len(rounds), len(valid_rounds)))
             # 不能直接覆盖 agent_note：旧布局（根目录 / run-01）的说明会丢，
             # 读者就看不出这份摘要是"每轮一份"还是"整轮一份"。
             if agent_note and agent_note != "not adaptive":
                 agent_note = "%s；%s" % (agent_note, rounds_note)
             else:
                 agent_note = rounds_note
-            if found:
-                switch_count = sum(int(r.get("applied") or 0) for r in found)
-                failed = sum(int(r.get("failed") or 0) for r in found)
-                degraded = any(r.get("degraded") is True for r in found)
-                decisions = sum(int(r.get("decisions") or 0) for r in found)
+            if valid_rounds:
+                switch_count = sum(int(r.get("applied") or 0) for r in valid_rounds)
+                failed = sum(int(r.get("failed") or 0) for r in valid_rounds)
+                degraded = any(r.get("degraded") is True for r in valid_rounds)
+                decisions = sum(int(r.get("decisions") or 0) for r in valid_rounds)
                 if decisions > 0:
                     degradation_rate = round(failed / float(decisions), 6)
-                schemas = set(r.get("schema_version") for r in found
+                schemas = set(r.get("schema_version") for r in valid_rounds
                               if r.get("schema_version") is not None)
                 if len(schemas) == 1:
                     agent_summary_schema = schemas.pop()
-                verdicts = set(r.get("verdict") for r in found
+                verdicts = set(r.get("verdict") for r in valid_rounds
                                if r.get("verdict") is not None)
                 if len(verdicts) == 1:
                     agent_data_quality = verdicts.pop()
                 elif verdicts:
                     agent_data_quality = "mixed"
                 merged_reasons = []
-                for r in found:
+                for r in valid_rounds:
                     for reason in (r.get("reasons") or []):
                         if reason not in merged_reasons:
                             merged_reasons.append(reason)
                 agent_data_quality_reasons = merged_reasons or None
+            elif found:
+                switch_count = 0
+                failed = 0
+                degraded = False
+                degradation_rate = None
+                agent_data_quality_reasons = None
             # docs/interface.md §6：decisions.jsonl 通过 validate（退出码 0）是第三条件。
             # 未传入（未找到日志或未执行校验）时不判 true，标 unverified。
             decisions_valid = getattr(args, "decisions_valid", None)
@@ -994,6 +1057,8 @@ def cmd_summary(args):
         "workloads_in_raw": wl_in_raw,
         "profile": docs[0].get("profile"),
         "baseline": docs[0].get("baseline"),
+        "appendix": bool(getattr(args, "appendix", 0)
+                         or docs[0].get("baseline") == "c"),
         "cpuset": getattr(args, "cpuset", None),
         "fixed_vars": {
             "applied": getattr(args, "fixed_applied", None),
@@ -1001,6 +1066,7 @@ def cmd_summary(args):
         },
         "reps_expected": args.reps,
         "reps_found": len(files),
+        "reps_excluded_invalid": sorted(adaptive_invalid_reps),
         "metrics": metrics,
         # 口径标记（非观测量）：如 throughput.cpu_util_scope="system-wide"。
         # 单独放这里，不进 metrics，避免被当成可聚合的数值指标。
@@ -1015,10 +1081,11 @@ def cmd_summary(args):
         # issue #20 P0-3：每轮摘要的聚合视图，回答"几轮、几轮可并入、哪几轮无效"。
         "agent_rounds": len(rounds),
         "agent_rounds_found": sum(1 for r in rounds if r.get("found")),
-        "agent_windows": sum(int(r.get("windows") or 0) for r in rounds if r.get("found")),
-        "agent_decisions": sum(int(r.get("decisions") or 0) for r in rounds if r.get("found")),
+        "agent_rounds_valid": len(valid_rounds),
+        "agent_windows": sum(int(r.get("windows") or 0) for r in valid_rounds),
+        "agent_decisions": sum(int(r.get("decisions") or 0) for r in valid_rounds),
         "agent_applied": switch_count,
-        "agent_rollbacks": sum(int(r.get("rollbacks") or 0) for r in rounds if r.get("found")),
+        "agent_rollbacks": sum(int(r.get("rollbacks") or 0) for r in valid_rounds),
         "agent_summary_schema": agent_summary_schema,
         "agent_data_quality": agent_data_quality,
         "agent_data_quality_reasons": agent_data_quality_reasons,
@@ -1051,6 +1118,8 @@ def main():
                     help="目录名 <policy-or-adaptive> 段，如 a-eevdf / b-scx_rusty / adaptive")
     p1.add_argument("--target-policy", default=None,
                     help="本基线目标调度器：disabled / b 的 --policy / adaptive")
+    p1.add_argument("--appendix", type=int, default=0,
+                    help="1=仅兼容性附录（baseline c 自动置 1），不得与主数据合并")
 
     p2 = sub.add_parser("merge")
     p2.add_argument("--dir", required=True)
@@ -1067,6 +1136,8 @@ def main():
     p3.add_argument("--decisions-valid", type=int, default=None)
     p3.add_argument("--workload", default=None,
                     help="本目录的 workload 名（latency/throughput/mixed）")
+    p3.add_argument("--appendix", type=int, default=0,
+                    help="1=仅兼容性附录（baseline c 自动置 1），不得与主数据合并")
 
     # cpuset: 探测本机 P 核全集。methodology §2 的 0-15 只适用于 B 开发机，
     # 绑核必须按本机拓扑实测，这个子命令就是给它用的入口。
