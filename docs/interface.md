@@ -276,7 +276,7 @@ C 侧启动 Agent 时固定同时传 `--log` 和 `--summary-json`，进程退出
 
 ```bash
 python3 -m agent.cli run \
-  --profile config/profiles/l3.yaml \
+  --profile config/profiles/l2.yaml \
   --steps 70 --interval 1 \
   --log results/run-01/decisions.jsonl \
   --summary-json results/run-01/agent-summary.json \
@@ -284,10 +284,13 @@ python3 -m agent.cli run \
 python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
 ```
 
+示例使用 D7-safe 的 `config/profiles/l2.yaml`；`config/profiles/l3.yaml` 仅在 A 扩展 D7 allowlist
+并完成真机验收后用于附录/跨发行版，不得用于当前真机主流程。
+
 `agent-summary.json` 是 B 侧唯一承诺给评测消费的机器可读运行摘要：
 
 ```json
-{"schema_version": "0.2", "profile": "config/profiles/l3.yaml",
+{"schema_version": "0.2", "profile": "config/profiles/l2.yaml",
  "backend": "unix", "observer": "jsonl",
  "decisions_log": "results/run-01/decisions.jsonl",
  "started_ts": 1796000000123, "finished_ts": 1796000070123, "duration_ms": 70000,

@@ -99,12 +99,31 @@ nproc
 
 | 名称 | 类型 | 命令骨架 | 主指标 | 测量协议 |
 | --- | --- | --- | --- | --- |
-| 延迟型 | 连续 | `nginx` + `wrk2 -R 2500 -t8 -c64 -d60` | p50/p99/p999、超时率 | 10 s 预热丢弃 + 60 s 测量窗口，5 次 |
+| 延迟型 | 连续 | `nginx` + `wrk2 -R 2500 -t8 -c64 -d60` | p50/p99/p999、`error_rate`（HTTP 非 2xx 占比）、`socket_timeout_count` | 10 s 预热丢弃 + 60 s 测量窗口，5 次 |
 | 吞吐型 | 批次 | 固定源码树 `make clean && make -j<N>` | **从 clean 到编译完成的耗时**；CPU 利用率仅辅助 | 1 次预热构建丢弃 + 5 次正式 clean build |
-| 混合型 | 连续 | `sysbench cpu` + `redis-benchmark` 并发 | redis p50、每秒请求数、上下文切换 | 10 s 预热丢弃 + 60 s 测量窗口，5 次 |
+| 混合型 | 连续（不等长双负载） | `sysbench cpu` + `redis-benchmark` 并发 | redis **GET** p50、GET 每秒请求数、上下文切换（仅趋势） | sysbench 10 s 预热 + 60 s；redis 与 sysbench 同时启动、无预热、时长由 `-n`/吞吐决定；5 次 |
 
 `N` 由数据机实际 P 核数确定并写入指纹，数据窗口内不得变化。跨轮取中位数与 IQR，
 同时保留全部原始轮次，不得只留汇总值。
+
+延迟型指标定义（固定口径）：
+
+- `error_rate = non2xx / requests`；wrk2 的 `N requests in Xs` 已包含非 2xx 响应，
+  不得再把 `non2xx` 加进分母；
+- `socket_timeout_count` 来自 wrk2 输出 `Socket errors: connect N, read N, write N, timeout N`
+  中的 `timeout N`，没有该行时按 0 记录；
+- 正式验收要求 `socket_timeout_count == 0`（非 0 该轮作废并排查）；`error_rate` 不得再称作
+  “超时率”，旧字段 `timeout_rate` 已移除。
+
+混合型口径冻结为 v1（与当前 `run_mixed.py` 一致，不升级脚本）：
+
+- `T_sb = duration`（sysbench 60 s）；`T_r = 2e6 / redis_rps`（`-n 1000000 -t set,get`，每项各 1M）；
+  只有 `min(T_sb, T_r)` 为双负载重叠段；
+- sysbench 先单独预热 10 s；redis 与 sysbench 同时启动、**无独立预热**；只记录 GET 的 p50 和
+  requests/s，SET 只打印到 stderr 作交叉核对，不进入主指标；
+- `ctx_switch_count` 覆盖整个 `T_sb`，无法拆出重叠段，只能作趋势参考；redis-benchmark `-q`
+  只提供 p50，不提供 p99；不新增 sysbench `--threads`，不固定 redis 60 s 窗口。
+  如需改变这些项，按口径 v2 处理并重跑 A/B/C。
 
 ### 4.1 连续型负载：60 s 是采样设计，不是有效性前提
 
@@ -167,6 +186,10 @@ util = (1 - Δidle / Δtotal) × 100%
 6. **内存**：`SwapUsed=0`，空闲内存至少 4–6 GiB；`make -j<N>` 的 N 在 dry run 阶段固定。
 7. **内核与 scx 版本**：全链路统一 6.12.119 + scx v1.0.10（见 `docs/kernel-decision.md`），
    `env-fingerprint.json` 落到每次结果目录；6.6 只用于兼容性冒烟。
+8. **系统干扰项**：正式采集窗口内 `irqbalance` 停止、`tuned-adm off`、THP 设为 `madvise`；
+   关闭 tuned 后必须重新确认 `governor=performance`、`turbo=off`。三项的原值、目标值和恢复方式
+   写入指纹与采集日志；A/B/C 必须使用一致状态，无法执行时记录为 unavailable 并全组采用同一
+   可复现状态，不得混用不同状态的数据。
 
 ## 6. 容器与虚拟机的数据边界
 
@@ -203,12 +226,12 @@ util = (1 - Δidle / Δtotal) × 100%
 
 ```
 results/<date>-<profile>-<workload>-<policy-or-adaptive>/
-├── env-fingerprint.json    # 内核、scx、BTF、glibc、CPU 拓扑、cpuset、VM/内存状态
-├── agent-summary.json      # Agent 运行摘要 schema 0.2，含 data_quality 可信度判定
-├── decisions.jsonl         # 路由/回滚/降级决策日志，validate decisions 校验
-├── raw/                    # 原始 JSON，保留全部 5 次
-├── summary.json            # 中位数、IQR、切换次数
-└── *.png                   # 图表
+├── env-fingerprint.json    # 所有基线必填：内核、scx、BTF、CPU 拓扑、cpuset、实际 sched_ext state/ops、目标策略、VM/内存状态
+├── raw/                    # 所有基线必填：原始 JSON，保留全部 5 次
+├── summary.json            # 所有基线必填：中位数、IQR、指标口径
+├── *.png                   # 所有基线必填：图表
+├── agent-summary.json      # 仅自适应必填：Agent 运行摘要 schema 0.2，含 data_quality 可信度判定
+└── decisions.jsonl         # 仅自适应必填：路由/回滚/降级决策日志，validate decisions 校验
 ```
 
 `results/` 只提交 JSON 与图片，不提交二进制、qcow2、OVA 或原始大日志。
@@ -218,11 +241,16 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 - **B**：维护 L1、契约/单测与 validate 工具；审计 C 的指纹、JSONL、decisions/summary 与证据目录，
   必要时做 1 轮独立复跑。B 不重复跑完整矩阵。
 
-验收线：`data_quality.reportable=true`、`degraded=false`、`failed=0`、
-`validate decisions` exit 0、每个结果目录含
-`env-fingerprint.json` / `agent-summary.json` / `decisions.jsonl` / `raw/` / `summary.json`；
-`data_quality.verdict=warn` 时必须在报告中列出 `reasons`，`invalid` 或旧 schema `0.1`
-摘要不得当作完整样本；缺项写 BLOCKED，不省略。
+验收线分两类：
+
+- **固定策略基线 A/B/C**：每个结果目录必须含 `env-fingerprint.json` / `raw/` / `summary.json` /
+  `*.png`；`env-fingerprint.json` 必须记录实际 `sched_ext_state`/`sched_ext_ops`、目标策略和
+  `cpuset`。固定策略基线没有 Agent，**不要求也不得伪造** `agent-summary.json` / `decisions.jsonl`。
+- **自适应轮次**：必须含 `env-fingerprint.json` / `raw/` / `summary.json` / `*.png` /
+  `agent-summary.json` / `decisions.jsonl`，且满足 `data_quality.reportable=true`、
+  `degraded=false`、`failed=0`、`validate decisions` exit 0；
+  `data_quality.verdict=warn` 时必须在报告中列出 `reasons`，`invalid` 或旧 schema `0.1`
+  摘要不得当作完整样本；缺项写 BLOCKED，不省略。
 
 ### 8.1 每轮摘要与提前停止
 

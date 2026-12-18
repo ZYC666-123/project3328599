@@ -5,7 +5,7 @@
   1. 确认 nginx 与 wrk2 可用（缺失即失败，不降级）
   2. 确认本机 nginx 已在监听（不在则报错，不擅自启停系统服务）
   3. 预热 warmup 秒并丢弃结果
-  4. 正式压测 duration 秒，解析 wrk2 的延迟分位与超时数
+  4. 正式压测 duration 秒，解析 wrk2 的延迟分位、HTTP error_rate 与 socket timeout 数
   5. stdout 最后一行输出 JSON 指标，供 _emit.py 收集
 
 依据: docs/methodology.md v0.2 第 4 节 "nginx + wrk2 -R <定速> -t8 -c64 -d60"。
@@ -69,6 +69,7 @@ def parse_wrk2(stdout):
     p50 = p99 = p999 = None
     reqs = None
     non2xx = 0
+    socket_timeout_count = 0
     rows = []          # [(percentile, latency_us, total_count)]，按分位升序
 
     for line in stdout.splitlines():
@@ -84,6 +85,15 @@ def parse_wrk2(stdout):
         m = re.search(r"Non-2xx or 3xx responses:\s*(\d+)", s)
         if m:
             non2xx = int(m.group(1))
+            continue
+
+        # wrk2 示例: Socket errors: connect 0, read 0, write 0, timeout 0
+        # 没有这行（无 socket 错误时可能省略）按 0 处理。
+        m = re.search(r"Socket errors:\s*(.*)$", s)
+        if m:
+            timeout_match = re.search(r"\btimeout\s+(\d+)", m.group(1))
+            if timeout_match:
+                socket_timeout_count = int(timeout_match.group(1))
             continue
 
         m = re.match(r"^(\d+)\s+requests in", s)
@@ -125,7 +135,8 @@ def parse_wrk2(stdout):
     p999 = at(0.999)
 
     return {"p50_us": p50, "p99_us": p99, "p999_us": p999,
-            "requests": reqs, "non2xx": non2xx}
+            "requests": reqs, "non2xx": non2xx,
+            "socket_timeout_count": socket_timeout_count}
 
 
 def run_wrk2(url, rate, threads, conns, duration, cpuset):
@@ -188,16 +199,19 @@ def main():
 
     # wrk2 的 "N requests in Xs" 是总请求数，已经包含非 2xx 的响应；
     # 分母再加 non2xx 会重复计数，把错误率系统性低估。
-    # 口径说明：本字段是 HTTP 非 2xx 响应占比。wrk2 的 socket 超时数在
-    # "Socket errors: ... timeout N" 行，本脚本未采集，故不能称其为"超时率"。
+    # error_rate 口径固定为 HTTP 非 2xx 响应占比 = non2xx / requests。
+    # socket 超时单独记录绝对次数，来自 wrk2:
+    #   Socket errors: connect N, read N, write N, timeout N
+    # 不能把 error_rate 当超时率，也不能把 timeout 数算进 error_rate 分母。
     total = parsed["requests"] or 0
-    timeout_rate = (parsed["non2xx"] / total) if total else 0.0
+    error_rate = (parsed["non2xx"] / total) if total else 0.0
 
     metrics = {
         "p50_us": round(parsed["p50_us"], 2),
         "p99_us": round(parsed["p99_us"], 2) if parsed["p99_us"] is not None else None,
         "p999_us": round(parsed["p999_us"], 2) if parsed["p999_us"] is not None else None,
-        "timeout_rate": round(timeout_rate, 6),
+        "error_rate": round(error_rate, 6),
+        "socket_timeout_count": parsed["socket_timeout_count"],
         "requests": parsed["requests"],
     }
     print(json.dumps(metrics, ensure_ascii=False, sort_keys=True))

@@ -559,7 +559,10 @@ def cmd_fingerprint(args):
                          "data produced here must not be reported\n")
 
     btf = os.path.exists("/sys/kernel/btf/vmlinux")
-    scx_state_path = "/sys/kernel/sched_ext/state"
+    # 与 eval/run_all.sh 的状态检查共用同一可覆盖目录，便于无特权单测；
+    # 生产默认仍是真实 sched_ext sysfs。
+    scx_dir = os.environ.get("ACE_SCHED_EXT_DIR", "/sys/kernel/sched_ext")
+    scx_state_path = os.path.join(scx_dir, "state")
     scx_state = None
     if os.path.exists(scx_state_path):
         try:
@@ -567,6 +570,14 @@ def cmd_fingerprint(args):
                 scx_state = fh.read().strip()
         except Exception:
             scx_state = "unreadable"
+    scx_ops = None
+    scx_ops_path = os.path.join(scx_dir, "root", "ops")
+    if os.path.exists(scx_ops_path):
+        try:
+            with open(scx_ops_path, "r", encoding="utf-8") as fh:
+                scx_ops = fh.read().strip()
+        except Exception:
+            scx_ops = "unreadable"
 
     governor = None
     gov_path = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
@@ -619,6 +630,16 @@ def cmd_fingerprint(args):
                 "若本机确为大小核架构，这份数据的绑核口径与探测结论矛盾\n"
                 % (args.cpuset, _cp["cpuset"] or "-"))
 
+    policy_or_adaptive = getattr(args, "policy", None)
+    target_policy = getattr(args, "target_policy", None)
+    if target_policy is None:
+        if policy_or_adaptive == "adaptive":
+            target_policy = "adaptive"
+        elif policy_or_adaptive and policy_or_adaptive.startswith("b-"):
+            target_policy = policy_or_adaptive[2:]
+        elif args.baseline in ("a", "c"):
+            target_policy = "disabled"
+
     data = {
         "schema_version": "0.2",
         "kernel": kernel,
@@ -632,6 +653,8 @@ def cmd_fingerprint(args):
         "cpu_topology": cpu_topology(),
         "btf_vmlinux": btf,
         "sched_ext_state": scx_state,
+        "sched_ext_ops": scx_ops,
+        "target_policy": target_policy,
         "cpu_governor": governor,
         "cpu_turbo": turbo,
         "expected_fixed_vars": expected,
@@ -657,7 +680,7 @@ def cmd_fingerprint(args):
         "baseline": args.baseline,
         # 目录名 <policy-or-adaptive> 段的实际值（a-eevdf / b-scx_rusty / adaptive…），
         # 让指纹能自证该目录属于哪条基线，不必反推目录名。
-        "policy_or_adaptive": getattr(args, "policy", None),
+        "policy_or_adaptive": policy_or_adaptive,
         "reps": args.reps,
         "mode": args.mode,
         "cpuset": args.cpuset,
@@ -1026,6 +1049,8 @@ def main():
     p1.add_argument("--cpuset", default="")
     p1.add_argument("--policy", default=None,
                     help="目录名 <policy-or-adaptive> 段，如 a-eevdf / b-scx_rusty / adaptive")
+    p1.add_argument("--target-policy", default=None,
+                    help="本基线目标调度器：disabled / b 的 --policy / adaptive")
 
     p2 = sub.add_parser("merge")
     p2.add_argument("--dir", required=True)

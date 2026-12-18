@@ -209,17 +209,19 @@ run_all.sh 一次执行会顺序跑 latency、throughput、mixed 三类 workload
 每条命令都跑三类 workload，每类各自 `--reps` 轮，产出三个独立结果目录（三目录布局）；不是"每个 rep 跑完整三段"。正式轮数为 5。
 
 ~~~bash
-# A：原生 EEVDF；运行前确认 sched_ext state=disabled
+# A：原生 EEVDF；harness 启动前检查 sched_ext state=disabled 且无 owner，否则退出 3
 ./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 --cpuset "$P_CPUSET"
 
-# B：固定 scx_rusty；按 kernel/policy_service/D7.md 加载并保持不切换
-./eval/run_all.sh --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET"
+# B：固定 scx_rusty；harness 自动启动并只停止自己持有的 PID，不接管外部 scheduler
+# 需有加载权限（通常 sudo），且 SCX_BIN_DIR 或 PATH 中有 scx_rusty
+sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh \
+  --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET"
 
 # C：仅在 L2-stock（openEuler 原生 6.6）执行，作兼容性对照
 ./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET"
 ~~~
 
-B 结束后按 D7 文档卸载本服务启动的 scheduler。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6。
+基线 B 的 scheduler 由 harness 校验 `state=enabled` / `root/ops` 目标策略并在结束时只停止自己的 PID；不要手工 `pkill scx_*`。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6。
 
 ### 自适应运行说明
 

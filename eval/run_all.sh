@@ -50,6 +50,9 @@ usage() {
                          l2-vm=L2-vm OVA 虚机
                          旧值 l3 按 l2-bare 处理（告警）；l2 不接受
   --baseline a|b|c       a=原生 EEVDF；b=固定单策略；c=openEuler 6.6 默认内核
+                         real 模式下：A 要求 sched_ext 初始 disabled 且无 owner；
+                         B 由脚本启动/停止自己持有的 --policy（默认 scx_rusty），
+                         不接管、不 pkill 外部 scheduler；结束自动停自己的 PID
   --adaptive             启用自适应策略（连接 policy_service，统计切换次数）
   --policy NAME          基线 b 固定的策略名，默认 scx_rusty（写入目录名与指纹）
   --reps N               重复轮次，默认 5
@@ -72,7 +75,8 @@ usage() {
     adaptive 轮次另有 run-rep-<N>/{decisions.jsonl,agent-summary.json}
 
 退出码: 0 成功；2 参数错误
-        3 real 模式依赖缺失（profile 与机器形态不符、adaptive 缺 policy socket）
+        3 real 模式依赖/内核状态不符（profile 与机器形态不符、adaptive 缺 policy socket、
+          baseline A/B sched_ext 状态不符或基线 B 调度器启动失败）
         4 负载依赖缺失 / 编译源树不存在（E_DEPENDENCY、E_SRCTREE）
         5 负载执行失败（warmup / build / clean / wrk2 / redis / sysbench）
         6 负载输出解析失败（E_PARSE，工具版本与预期不符）
@@ -230,6 +234,178 @@ make_out_dir() {
   fi
 }
 
+# ---------- 基线状态检查与基线 B 调度器所有权 ----------
+# sched_ext sysfs 是内核实际状态的权威来源；不按进程名猜 owner。
+# 允许用 ACE_SCHED_EXT_DIR 指向临时目录做无特权单测，生产默认 /sys/kernel/sched_ext。
+SCHED_EXT_DIR="${ACE_SCHED_EXT_DIR:-/sys/kernel/sched_ext}"
+SCHED_OWNER_PID=""
+SCHED_OWNER_DIR=""
+SCHED_OWNER_LOG=""
+
+read_sched_ext_state() {
+  if [[ ! -r "$SCHED_EXT_DIR/state" ]]; then
+    echo "E_SCHED_EXT: cannot read $SCHED_EXT_DIR/state (sched_ext sysfs missing or unreadable)" >&2
+    return 1
+  fi
+  tr -d '[:space:]' < "$SCHED_EXT_DIR/state"
+}
+
+read_sched_ext_ops() {
+  if [[ -r "$SCHED_EXT_DIR/root/ops" ]]; then
+    tr -d '[:space:]' < "$SCHED_EXT_DIR/root/ops"
+  fi
+}
+
+ops_matches_policy() {
+  local ops="${1#scx_}" policy="${2#scx_}"
+  [[ -n "$ops" && "$ops" == "$policy" ]]
+}
+
+assert_baseline_a_ready() {
+  local state ops
+  if ! state="$(read_sched_ext_state)"; then
+    return 3
+  fi
+  if [[ "$state" != "disabled" ]]; then
+    echo "E_SCHED_EXT: --baseline a requires sched_ext state=disabled, got '$state'; refusing to run with an active/external scheduler" >&2
+    return 3
+  fi
+  ops="$(read_sched_ext_ops || true)"
+  if [[ -n "$ops" ]]; then
+    echo "E_SCHED_EXT: --baseline a requires no sched_ext owner, but root/ops='$ops' (state=$state)" >&2
+    return 3
+  fi
+  return 0
+}
+
+stop_owned_scheduler() {
+  local pid="${SCHED_OWNER_PID:-}"
+  if [[ -z "$pid" ]]; then
+    return 0
+  fi
+  SCHED_OWNER_PID=""
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  wait "$pid" 2>/dev/null || true
+}
+
+start_baseline_b_scheduler() {
+  local bin="" state ops i
+  if ! state="$(read_sched_ext_state)"; then
+    return 3
+  fi
+  if [[ "$state" != "disabled" ]]; then
+    echo "E_SCHED_EXT: --baseline b requires initial sched_ext state=disabled, got '$state'; refusing to take over an external scheduler" >&2
+    return 3
+  fi
+  ops="$(read_sched_ext_ops || true)"
+  if [[ -n "$ops" ]]; then
+    echo "E_SCHED_EXT: --baseline b requires no sched_ext owner before start, but root/ops='$ops' (state=$state)" >&2
+    return 3
+  fi
+
+  if [[ -n "${SCX_BIN_DIR:-}" ]]; then
+    bin="$SCX_BIN_DIR/$POLICY"
+  else
+    bin="$(command -v "$POLICY" 2>/dev/null || true)"
+  fi
+  if [[ -z "$bin" || ! -x "$bin" ]]; then
+    echo "E_SCX_BIN: --baseline b requires executable $POLICY (set SCX_BIN_DIR or add it to PATH)" >&2
+    return 3
+  fi
+
+  SCHED_OWNER_DIR="$ROOT/results/.scheduler-${TAG}"
+  mkdir -p "$SCHED_OWNER_DIR"
+  SCHED_OWNER_LOG="$SCHED_OWNER_DIR/scheduler.log"
+  "$bin" >"$SCHED_OWNER_LOG" 2>&1 &
+  SCHED_OWNER_PID=$!
+  echo "$SCHED_OWNER_PID" > "$SCHED_OWNER_DIR/pid"
+
+  for i in $(seq 1 50); do
+    if ! kill -0 "$SCHED_OWNER_PID" 2>/dev/null; then
+      echo "E_SCHED_EXT: $POLICY exited before registering (see $SCHED_OWNER_LOG)" >&2
+      tail -n 20 "$SCHED_OWNER_LOG" >&2 || true
+      wait "$SCHED_OWNER_PID" 2>/dev/null || true
+      SCHED_OWNER_PID=""
+      return 3
+    fi
+    state="$(read_sched_ext_state 2>/dev/null || true)"
+    ops="$(read_sched_ext_ops || true)"
+    if [[ "$state" == "enabled" ]] && ops_matches_policy "$ops" "$POLICY"; then
+      echo "  baseline=b scheduler=$POLICY pid=$SCHED_OWNER_PID state=$state ops=$ops"
+      return 0
+    fi
+    sleep 0.1
+  done
+
+  echo "E_SCHED_EXT: $POLICY did not register within 5s (state=${state:-?}, ops=${ops:-?}); see $SCHED_OWNER_LOG" >&2
+  tail -n 20 "$SCHED_OWNER_LOG" >&2 || true
+  stop_owned_scheduler
+  return 3
+}
+
+assert_baseline_b_running() {
+  local state ops
+  if [[ -z "$SCHED_OWNER_PID" ]] || ! kill -0 "$SCHED_OWNER_PID" 2>/dev/null; then
+    echo "E_SCHED_EXT: owned $POLICY process is not running (pid=${SCHED_OWNER_PID:-none})" >&2
+    return 3
+  fi
+  if ! state="$(read_sched_ext_state)"; then
+    return 3
+  fi
+  ops="$(read_sched_ext_ops || true)"
+  if [[ "$state" != "enabled" ]] || ! ops_matches_policy "$ops" "$POLICY"; then
+    echo "E_SCHED_EXT: --baseline b expected state=enabled ops=$POLICY, got state=$state ops=${ops:-none}" >&2
+    return 3
+  fi
+  return 0
+}
+
+assert_baseline_state() {
+  # adaptive 由 policy_service 管理调度器；skeleton/非 real 不触碰内核。
+  if [[ "$MODE" != "real" || "$ADAPTIVE" -eq 1 ]]; then
+    return 0
+  fi
+  case "$BASELINE" in
+    a) assert_baseline_a_ready ;;
+    b) assert_baseline_b_running ;;
+    *) return 0 ;;
+  esac
+}
+
+stop_baseline_b_scheduler() {
+  local pid="${SCHED_OWNER_PID:-}" state i
+  if [[ -z "$pid" ]]; then
+    return 0
+  fi
+  stop_owned_scheduler
+  for i in $(seq 1 30); do
+    state="$(read_sched_ext_state 2>/dev/null || true)"
+    if [[ "$state" == "disabled" ]]; then
+      echo "  baseline=b scheduler stopped (pid=$pid, state=disabled)"
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "E_SCHED_EXT: scheduler pid=$pid stopped but sched_ext state=${state:-?} (expected disabled)" >&2
+  return 3
+}
+
+cleanup_on_exit() {
+  stop_owned_scheduler
+}
+trap cleanup_on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # ---------- 固定变量 ----------
 # 只在该进程内尽力设置；失败不静默，写入 fixed_vars.applied 供报告核对。
 FIXED_APPLIED="true"
@@ -283,6 +459,32 @@ if [[ "$ADAPTIVE" -eq 1 ]]; then
   fi
 fi
 
+# 基线 A/B 的内核状态检查与基线 B 固定策略所有权。
+# A：sched_ext 必须 disabled 且无 owner；B：harness 启动并只停止自己记录 PID 的 POLICY。
+if [[ "$ADAPTIVE" -eq 1 ]]; then
+  TARGET_POLICY="adaptive"
+elif [[ "$BASELINE" == "b" ]]; then
+  TARGET_POLICY="$POLICY"
+else
+  TARGET_POLICY="disabled"
+fi
+
+if [[ "$MODE" == "real" ]]; then
+  case "$BASELINE" in
+    a)
+      if [[ "$ADAPTIVE" -eq 0 ]]; then
+        assert_baseline_a_ready || exit 3
+        echo "  baseline=a sched_ext check passed (state=disabled, ops=none)"
+      fi
+      ;;
+    b)
+      if [[ "$ADAPTIVE" -eq 0 ]]; then
+        start_baseline_b_scheduler || exit 3
+      fi
+      ;;
+  esac
+fi
+
 echo "[2/3] workloads: latency / throughput / mixed, reps=$REPS"
 echo "  每个 workload 一个结果目录（methodology §8）"
 # throughput 是批次任务：预热只做一次（仅首轮传 --warmup），其余轮次传 0。
@@ -296,12 +498,14 @@ for WL in latency throughput mixed; do
   echo
   echo "--- $WL -> $OUT"
 
+  assert_baseline_state || exit 3
   "$PY" "$ROOT/eval/summarize.py" fingerprint \
     --out "$OUT/env-fingerprint.json" \
     --profile "$PROFILE" --baseline "$BASELINE" --reps "$REPS" --mode "$MODE" \
-    --cpuset "$CPUSET" --policy "$POLICY_TAG"
+    --cpuset "$CPUSET" --policy "$POLICY_TAG" --target-policy "$TARGET_POLICY"
 
   for REP in $(seq 1 "$REPS"); do
+    assert_baseline_state || exit 3
     WL_WARMUP="$WARMUP"
     if [[ "$WL" == "throughput" && "$REP" -gt 1 ]]; then
       WL_WARMUP=0
@@ -324,6 +528,7 @@ for WL in latency throughput mixed; do
       echo "       重跑前先看 $WL 目录下是否残留上一批的 raw/，避免混淆" >&2
       exit "$WL_RC"
     fi
+    assert_baseline_state || exit 3
     "$PY" "$ROOT/eval/summarize.py" merge --dir "$OUT" --rep "$REP"
   done
   DONE_WL=$((DONE_WL + 1))
@@ -361,6 +566,10 @@ for WL in latency throughput mixed; do
     --fixed-notes "$FIXED_NOTES" --workload "$WL" "${DEC_ARG[@]}"
   "$PY" "$ROOT/eval/plots/make_plots.py" --dir "$OUT"
 done
+
+if [[ "$MODE" == "real" && "$ADAPTIVE" -eq 0 && "$BASELINE" == "b" ]]; then
+  stop_baseline_b_scheduler || exit 3
+fi
 
 echo
 echo "结果目录（每个 workload 一个）:"
