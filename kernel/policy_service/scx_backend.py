@@ -20,11 +20,12 @@ from typing import Callable
 
 LOG = logging.getLogger("ace.policy_service.scx")
 
-# D7 deliberately starts with the two policies named in the frozen contract.
-# Do not add a policy here until its binary and kernel compatibility are tested.
+# Only explicitly listed schedulers can be launched by the real backend.
 _POLICY_META = {
     "scx_simple": {"version": "1.0", "switch_cost_ms": 500},
     "scx_rusty": {"version": "1.0", "switch_cost_ms": 300},
+    "scx_lavd": {"version": "1.0", "switch_cost_ms": 400},
+    "scx_bpfland": {"version": "1.0", "switch_cost_ms": 350},
     "scx_ace": {"version": "0.1", "switch_cost_ms": 450},
 }
 
@@ -172,6 +173,8 @@ class ScxBackend:
         if policy == "scx_ace" and not self.enable_ace:
             return None
         candidate = self.bin_dir / policy if self.bin_dir else None
+        if policy in {"scx_lavd", "scx_bpfland"} and candidate and not candidate.is_file():
+            return None
         found = str(candidate) if candidate and candidate.is_file() else shutil.which(policy)
         if not found:
             return None
@@ -490,6 +493,8 @@ class ScxBackend:
             if self._state == "enabled" and self._active_policy == policy and self._active_params == params:
                 return {"ok": True, "ops": policy, "switch_ms": 0, "state": "enabled"}
 
+            if not self._binary(policy):
+                return _error("E_LOAD_FAIL", f"{policy} executable missing or not executable")
             previous = self._active_policy if self._state == "enabled" else None
             previous_params = self._active_params.copy()
             started = time.monotonic()
