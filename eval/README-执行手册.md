@@ -197,7 +197,7 @@ grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS
 
 | 负载 | 组成 | 主要指标 | 反映什么 |
 |---|---|---|---|
-| latency | nginx + wrk2 定速 2500 rps | p50 / p99 / p999 微秒、非 2xx 占比、请求数 | 调度器对短任务响应性的影响 |
+| latency | nginx + wrk2 定速 2500 rps | p50 / p99 / p999 微秒、`error_rate`（HTTP 非 2xx 占比）、`socket_timeout_count`、请求数 | 调度器对短任务响应性的影响 |
 | throughput | `make -jN` 并行编译 | 编译总耗时、CPU 利用率（全机口径）、实际占用核数、jobs | 调度器对 CPU 吞吐的影响 |
 | mixed | sysbench CPU + redis-benchmark 并发 | redis **GET** 的 p50、GET 每秒请求数、上下文切换数（覆盖全窗口） | 混合负载下的干扰与切换代价（窗口口径见下） |
 
@@ -212,8 +212,10 @@ grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS
 - `throughput.jobs` 取 **cpuset 的核数**（绑 16 核即 `-j16`），不取全机核数。绑 16 核却 `-j32`
   是 2 倍超订，编译时长会混入调度争抢开销，而这份开销本身随调度器变化，等于把被测对象
   混进了负载定义。
-- `latency.timeout_rate` 实际是 **HTTP 非 2xx 响应占比**（`non2xx / requests`）。wrk2 的 socket
-  超时数在 `Socket errors: ... timeout N` 行，本脚本未采集，故该字段不能当"超时率"引用。
+- `latency.error_rate` = **HTTP 非 2xx 响应占比**（`non2xx / requests`）；wrk2 的 `requests`
+  已包含非 2xx，不得把 `non2xx` 再加进分母。旧字段 `timeout_rate` 已移除。
+- `latency.socket_timeout_count` 解析自 wrk2 的 `Socket errors: connect N, read N, write N, timeout N` 行，
+  只取 `timeout` 数；没有该行时为 0。正式验收要求为 0，非 0 该轮作废并排查。
 - `latency.p99_us` / `p99_us` / `p999_us` 是**按 `TotalCount` 在相邻采样点间线性插值**得到的
   点估计。原因：wrk2 的 `Detailed Percentile spectrum` 分位点不等距（步长逐段减半），
   0.99 / 0.999 通常不落在输出点上，相邻两点是谁取决于 wrk2 版本与 `ticksPerHalfDistance`。
@@ -348,12 +350,12 @@ cd <仓库目录>
 # 若本机 P 核恰好是 0-15，等价于显式 --cpuset 0-15；不同则自动用实测值。
 
 # 基线 A：原生 EEVDF（主结论基准）
+# harness 启动前检查 sched_ext state=disabled 且无 owner，否则退出 3
 ./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5
 
-# 基线 B：固定单策略（先手工加载调度器，跑测期间保持加载）
-sudo scx_rusty &
-./eval/run_all.sh --profile l2-bare --baseline b --mode real --reps 5
-kill %1
+# 基线 B：固定单策略（harness 自动启动 scx_rusty 并只停止自己持有的 PID）
+# 不手工 `sudo scx_rusty &`，不 `pkill`；需要 root/加载权限以及 PATH 或 SCX_BIN_DIR 中有 scx_rusty
+sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh   --profile l2-bare --baseline b --mode real --reps 5
 
 # 基线 C：openEuler 原生 6.6 EEVDF（L2-stock 兼容性对照，需以 6.6 启动项进入）
 ./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5
@@ -597,3 +599,4 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | 2026-12-14 22:30 | `mixed` 按其真实行为改写（**不改指标键、不改产物格式**）：① 文档原写"mixed 也是预热 10 s + 稳态 60 s"，实际 redis 半边无预热、时长由 `-n` 决定，改为 §5 的三窗口对照表（`T_sb` / `T_r` / 重叠段），并写明 `ctx_switch_count` 覆盖全窗口、含 sysbench 单负载段、重叠段无采样点因而不可拆分，只能作趋势参考；② `redis-benchmark -n` 是**每测试项**次数（`-t set,get` 合计 2M），此前按 1M 理解；③ 解析器改为按 `SET:`/`GET:` 前缀分别取值，**缺 GET 行即 `E_PARSE`**（原实现取最后一行，GET 缺失或 `p50=-nan` 时会静默把 SET 数值记成 GET），SET 数值打到 stderr 供交叉核对；④ 删除 docstring 里非 `-q` 真实格式的示例行，`mixed.sh` 头注释的"p99"改为 p50。固定窗口与 SET/GET 分字段属口径变更，待团队确认 |
 | 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，需团队确认）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
 | 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 版本记录改为 banner 版本行 + 二进制 `sha256:<前12位>`（不判 `--version` 退出码，取输出里第一条 `wrk` 开头的 banner）；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-*` 每轮摘要（`run-01` / `run-rep-<N>`），不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用；⑥ `summarize.py` 每轮摘要扫描由 `run-rep-*` 放宽为 `run-*`（以含 `agent-summary.json` 或 `decisions.jsonl` 的目录为轮次目录，无关目录不计） |
+| 2026-12-18 | Issue #12/#20 口径与基线状态检查：latency 字段 `timeout_rate` → `error_rate = non2xx / requests`，新增 `socket_timeout_count`（解析 wrk2 `Socket errors`）；`run_all.sh` real 模式新增基线 A `sched_ext=disabled` 检查、基线 B 自动启动/校验/仅停止自己 PID 的 `--policy` 调度器；fingerprint 新增 `sched_ext_ops` / `target_policy`；mixed v1 与系统干扰项目标状态写入 methodology |

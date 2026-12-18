@@ -19,7 +19,8 @@ import time
 # 不一致会导致 skeleton 产物与 real 产物字段数不同：skeleton 能通过格式校验，
 # 但校验不到新加的字段（例如 cpu_util_scope / cpu_busy_cores），格式缺陷被掩盖。
 METRIC_FIELDS = {
-    "latency": ["p50_us", "p99_us", "p999_us", "timeout_rate", "requests"],
+    "latency": ["p50_us", "p99_us", "p999_us", "error_rate", "socket_timeout_count",
+                "requests"],
     "throughput": ["duration_s", "cpu_util", "cpu_util_scope", "cpu_busy_cores",
                    "cpuset_cores", "total_cores", "jobs"],
     "mixed": ["redis_p50_us", "throughput_eps", "ctx_switch_count",
