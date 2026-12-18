@@ -284,7 +284,7 @@ python3 -m agent.cli run \
 python3 -m agent.cli validate decisions results/run-01/decisions.jsonl
 ```
 
-示例使用 D7-safe 的 `config/profiles/l2.yaml`；`config/profiles/l3.yaml` 仅在 A 扩展 D7 allowlist
+示例使用 D7-safe 的 `config/profiles/l2.yaml`；harness 只传 `--log`，摘要默认写到同目录（显式 `--summary-json` 优先）。`config/profiles/l3.yaml` 仅在 A 扩展 D7 allowlist
 并完成真机验收后用于附录/跨发行版，不得用于当前真机主流程。
 
 `agent-summary.json` 是 B 侧唯一承诺给评测消费的机器可读运行摘要：
@@ -377,9 +377,14 @@ C 侧判断运行是否可入报告：`data_quality.reportable=true`，同时决
 harness 每轮固定目录布局，摘要与决策日志始终同目录同名：
 
 ```text
-results/run-01/decisions.jsonl
-results/run-01/agent-summary.json
+results/run-rep-<N>-<workload>/decisions.jsonl
+results/run-rep-<N>-<workload>/agent-summary.json
 ```
+
+`run-01/` 仍是兼容的旧布局（汇总侧按 `run-*` 扫描）；每个 workload×rep 独立启停
+Agent，目录内另有 `lifecycle.json` 记录 Agent 在 workload 结束时是否存活、退出码
+（0/130/其他）、`validate decisions` 退出码和摘要门禁检查。任一项不满足即该轮
+invalid，不得进入均值。
 
 `--summary-json` 可省略：只要传了 `--log`，Agent 就默认写
 `<log 同目录>/agent-summary.json`。显式 `--summary-json` 优先。因此建议 C 每轮只
