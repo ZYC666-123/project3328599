@@ -48,7 +48,7 @@ export ACE_EXPECTED_KERNEL=6.12.119 ACE_ALLOW_OTHER_KERNELS=0
     free -h
     grep -E '^(MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
     stat -fc '%T' /sys/fs/cgroup
-    taskset -c "$cpuset" taskset -pc 0
+    echo "requested_cpuset=$cpuset"
     for file in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor \
         /sys/devices/system/cpu/intel_pstate/no_turbo /sys/devices/system/cpu/cpufreq/boost; do
         if [[ -r "$file" ]]; then printf '%s=%s\n' "$file" "$(cat "$file")"; fi

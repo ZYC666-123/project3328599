@@ -19,6 +19,11 @@ install -m 0755 scx_ace "$out/scx_ace"
     cat /etc/os-release
     git status --short -- .
     sha256sum scx_ace.c scx_ace.bpf.c build.sh Makefile
+    echo "scx_offline=${SCX_OFFLINE:-0}"
+    sha256sum ../scx/meson-options.sh
+    if [[ "${SCX_OFFLINE:-0}" == 1 ]]; then
+        sha256sum "$SCX_LIBBPF_A" "$SCX_LIBBPF_H/bpf/libbpf.h" "$SCX_BPFTOOL"
+    fi
     clang --version
     meson --version
 } >"$out/manifest.txt"

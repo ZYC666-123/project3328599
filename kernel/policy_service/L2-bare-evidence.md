@@ -17,7 +17,7 @@ A3 按 [observer 文档](../observer/README.md) 构建并启动，记录实际�
 | 验收项 | 状态 | 命令 / 关键输出 / 证据路径 |
 | --- | --- | --- |
 | L2-bare 指纹与 scx 构建 | BLOCKED | 待目标机执行并回传 manifest 与 SHA256 |
-| D7 simple → rusty → unload | BLOCKED | 待回传 result.txt 与 API、sysfs 和日志证据 |
+| D7 simple → rusty → unload | PASS（C 的 run5 汇总） | 2026-12-15 23:38:56 +08:00，8427ed4，C 在临时副本绕过嵌套 taskset 采集报错后运行 collect-d7-evidence.sh，100/265 ms，最终 disabled，exit 0，5/5 PASS。/var/tmp/ace-d7-20261215T153856Z。修复后的脚本待复测。 |
 | A3 attach、cgroups、JSONL 校验 | BLOCKED | 待目标机采集并回传校验退出码 |
 | 真服务异常恢复与 l2/l3-d7 冒烟 | BLOCKED | 待 C/B 运行并回传摘要、日志路径 |
 | L2-stock 6.6 兼容冒烟 | BLOCKED | 待 C 或 A 在 6.6 环境回传降级证据 |
