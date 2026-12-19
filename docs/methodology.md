@@ -188,9 +188,24 @@ V6 裸机联调 23/23 PASS、Windows 匹配归档复核返回 0；其数据属�
   自适应，并保留 A 提供的落核/迁移/频率/cgroup 快照工具结果
   （见 `kernel/policy_service/redis-diagnostic.md`、`kernel/policy_service/diagnostics.md`、
   `kernel/policy_service/L2-bare-evidence.md`）。单次下降不得直接归因于调度策略。
-- **HTTP 直方图缺口**：V6 每轮 `hist_count` 比请求量少 25,088 条；校准口径查清前不引用
-  V6 的 p99/p999 尾延迟。完整延迟验收仍以 `socket_timeout_count == 0`、
-  `error_rate = non2xx / requests` 和正式矩阵重测为准。
+- **HTTP 直方图缺口**：原因已定位为 wrk2 自身的校准清零，不是丢请求或超时。wrk2 在
+  `CALIBRATE_DELAY_MS=10000` 加每线程连接错峰（每连接 5 ms；`-t8 -c64` 即 10.04 s）后
+  触发 `calibrate()`，对延迟直方图执行 `hdr_reset()`；`complete/requests` 不清零。因此
+  `-d 60` 时 `requests` 覆盖约 60 s，而 `Total count` 只保留校准后约 50 s 的延迟样本；
+  149,992 与 124,904 的差值 25,088 正好约等于 10.04 s × 2,500 rps。10 s warmup 在
+  10.04 s 前结束，未发生 reset，差值 8 为 8 个线程停止时在途请求未记录。
+  结论：`p50/p99/p999` 是校准后约 50 s 样本的分位值，`error_rate` / `socket_timeout_count`
+  仍覆盖完整测量请求；不得再把 `hist_count` 与 `requests` 的差值当作“直方图丢样本”。
+  当前保持 `-d 60` 与 V6/基线 A 一致，正式报告必须写明有效延迟窗口；若改为 `-d 70`
+  以获得完整 60 s 延迟样本，需团队冻结后整套 A/B/自适应重跑。
+  完整延迟验收仍以 `socket_timeout_count == 0`、`error_rate = non2xx / requests` 和
+  正式矩阵重测为准。
+- **基线 A 单轮诊断复核（2026-12-19）**：入口提交 `6ce04f7`，`formal=false`、1 次重复；
+  harness 退出码 0，`latency` / `throughput` / `mixed` 均 `measured=true`，before/after
+  状态一致（`sched_ext=disabled`、`turbo=0`、32 核 governor 均为 performance、observer
+  active），包内 55 个文件摘要全部匹配；服务端 320 个 placement 样本无缺失，服务线程和
+  压测客户端允许 CPU 均在 0–15。本轮仅作同条件诊断参考，不计入正式 45 样本；基线 B
+  前仍需对齐 wrk2 真实二进制与指纹 hash、nginx 活跃配置指纹以及干扰项目标状态。
 - **cpu.weight 与 watchdog 源码核查**：scx v1.0.10 的 simple/rusty/lavd/bpfland 以及
   `scx_ace` 均未注册 `cgroup_set_weight`；组级 `cpu.weight` 效果标记为“未验证”，不能用
   写入/读回成功证明分配生效。watchdog 超时值与退出归因按

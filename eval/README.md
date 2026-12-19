@@ -32,6 +32,8 @@ L2-bare 的 CPU 拓扑、P-core cpuset、governor、turbo、SwapUsed 和 scx 版
 
 注意：mixed runner 输出 `redis_p50_us`，不是 p99；mixed 当前按 methodology §4 的 v1 口径执行（redis 无预热、只记 GET、ctx 全窗口仅趋势）。latency 的 `error_rate = non2xx / requests`，`socket_timeout_count` 解析自 wrk2 `Socket errors: ... timeout N`；旧字段 `timeout_rate` 已移除。throughput 的 `jobs` 取 `--cpuset` 内的逻辑 CPU 数，不再取全机 CPU 数；`cpu_util` 为 **system-wide** 口径（分母 `/proc/stat` 全系统），`cpu_util_scope` 标记为 `system-wide`。
 
+latency 的 wrk2 校准口径：wrk2 在前约 10.04 s（`CALIBRATE_DELAY_MS=10000` + 每线程连接错峰 5 ms）触发 `calibrate()` 并清空延迟直方图，故 `-d 60` 的 `p50_us/p99_us/p999_us` 来自校准后约 50 s 的 `Recorded Latency` 样本，而 `requests`、`error_rate`、`socket_timeout_count` 覆盖完整约 60 s 请求。不要把 wrk2 `Total count` 与 `requests` 的差值当作丢样本；报告须写明有效延迟窗口（详见 methodology §4.6）。
+
 ## 3. 统一入口与参数
 
 ~~~bash
