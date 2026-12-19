@@ -216,13 +216,17 @@ grep -o 'unit_[0-9]*\.o' /usr/src/ace-build-tree/Makefile | wc -l   # 600（OBJS
   已包含非 2xx，不得把 `non2xx` 再加进分母。旧字段 `timeout_rate` 已移除。
 - `latency.socket_timeout_count` 解析自 wrk2 的 `Socket errors: connect N, read N, write N, timeout N` 行，
   只取 `timeout` 数；没有该行时为 0。正式验收要求为 0，非 0 该轮作废并排查。
-- `latency.p99_us` / `p99_us` / `p999_us` 是**按 `TotalCount` 在相邻采样点间线性插值**得到的
+- `latency.p50_us` / `p99_us` / `p999_us` 是**按 `TotalCount` 在相邻采样点间线性插值**得到的
   点估计。原因：wrk2 的 `Detailed Percentile spectrum` 分位点不等距（步长逐段减半），
   0.99 / 0.999 通常不落在输出点上，相邻两点是谁取决于 wrk2 版本与 `ticksPerHalfDistance`。
   若直接取"第一个 ≥ 目标分位的那一行"，得到的是**上界估计**，偏高幅度取决于尾部斜率——
   而基线 A 与各策略的尾部斜率不同，这个偏差事后拆不出来，只能污染 A/B 差值。
   改动只在"未命中采样点"时生效：目标恰好等于某个分位时结果与旧实现完全一致。
   **该值不是"该分位以下的最大延迟"**，报告里不要那样描述。
+- **wrk2 校准窗口**：wrk2 在前约 10.04 s（`CALIBRATE_DELAY_MS=10000` + 每线程连接错峰
+  5 ms）触发 `calibrate()` 并清空延迟直方图；`-d 60` 的 `p50/p99/p999` 来自校准后约 50 s
+  的 `Recorded Latency` 样本，`requests` / `error_rate` / `socket_timeout_count` 覆盖约
+  60 s 请求。`Total count` 小于 `requests` 是校准清零，不是丢样本；详见 methodology §4.6。
 
 **`mixed` 有三个不等长的窗口，报告里必须分开写**（此前文档写成"mixed 也是预热 10 s + 稳态
 60 s"，这句不成立，已按实现更正）：
@@ -256,7 +260,7 @@ methodology 要求：performance governor、关 turbo、绑 P 核。时长按负
 
 | 负载 | 时长口径 |
 |---|---|
-| latency | 每轮预热 10 s + 稳态 60 s（wrk2 定速，跑满 60 s） |
+| latency | 每轮预热 10 s + 稳态 60 s（wrk2 定速，跑满 60 s 请求；延迟直方图校准后约 50 s，见 methodology §4.6） |
 | mixed | sysbench 预热 10 s（单负载）+ 稳态 60 s；**redis 由 `-n` 决定时长、且无预热**，两者重叠段见 §5 的窗口口径 |
 | throughput | 批次任务，`make clean` 起算到编译结束；1 次预热 + 5 次正式 |
 
