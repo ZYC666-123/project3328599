@@ -68,6 +68,7 @@ fi
 
 socket_dir="$(mktemp -d /run/ace-d7.XXXXXXXX)"
 export ACE_POLICY_SOCK="$socket_dir/policy.sock"
+export ACE_POLICY_LOG="$ACE_D7_EVIDENCE_DIR/policy_service.log"
 taskset -c "$cpuset" bash kernel/policy_service/run-scx.sh >"$ACE_D7_EVIDENCE_DIR/service.log" 2>&1 &
 service_pid=$!
 for ((attempt = 0; attempt < 50; attempt++)); do
