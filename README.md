@@ -12,15 +12,16 @@ openEuler 24.03-LTS-SP3 上可编译、运行、测试；项目统一使用自�
 | 层级 | 环境 | 能验证什么 | 数据用途 |
 | --- | --- | --- | --- |
 | L1 | Docker（宿主 Ubuntu 26.04 + 6.12.119，openEuler 24.03 用户态） | 功能闭环、热切换、契约测试、异常路径、openEuler 编译链兼容 | 仅趋势参考，不作主证据 |
-| L2 | openEuler 24.03-SP3 + 6.12.119（C 的 OVA 或裸机） | 官方发行版上的 sched_ext 闭环、真实热切换 | 官方主环境与联调证据 |
-| L2-stock | openEuler 24.03-SP3 原生 6.6（默认内核） | 官方默认内核兼容、降级模式 | 兼容性证据，无 scx 性能数据 |
-| L3 | 裸机 Ubuntu 26.04 + 6.12.119 | 全部指标：p99、吞吐、能耗、跨发行版验证 | 主数据唯一来源 |
+| **L2-bare** | **openEuler 24.03-SP3 + 6.12.119 裸机（C 的数据机）** | **官方发行版上的 sched_ext 闭环、真实热切换、三基线与自适应主数据** | **主数据唯一来源** |
+| L2-vm | openEuler 24.03-SP3 + 6.12.119 OVA（C 的虚机） | 联调预演、三类 workload 冒烟 | 趋势参考，不作主数据 |
+| L2-stock | openEuler 24.03-SP3 原生 6.6（C 或 A） | 官方默认内核兼容、降级模式 | 兼容性证据，无 scx 性能数据 |
+| L3 | 裸机 Ubuntu 26.04 + 6.12.119（B 开发机） | 跨发行版单 workload smoke | 附录，不作主结论 |
 
-**目标基线**：全链路 `6.12.119` + `scx v1.0.10`；官方环境为 openEuler 24.03-LTS-SP3，
-6.6 仅作为兼容与降级路径，不进入主性能数据。
-
-实验统一绑定 P 核 `0–15`（8 物理核 × HT），E 核为 `16–31`；L3 数据机为 32 逻辑 CPU、
-30 GiB 内存，使用 cgroup v2，固定 `performance` governor、关闭 turbo（详见 `docs/methodology.md`）。
+**主数据口径**：`L2-bare` 是唯一主数据；L2-vm、L2-stock、L3 仅作预演、兼容性对照或附录，
+不得替代 L2-bare 主数据。目标基线为全链路 `6.12.119` + `scx v1.0.10`；官方环境为
+openEuler 24.03-LTS-SP3，6.6 仅作为兼容与降级路径。P 核 cpuset 按数据机现场拓扑确认
+（B 机为 `0–15`，不得复制到其他机器），governor=performance、turbo=off、cgroup v2，
+详见 `docs/methodology.md`。
 
 ## 三层架构
 
@@ -77,13 +78,15 @@ docker build -f docker/Dockerfile -t ace-agent:dev .
 docker/run-dev.sh run --profile /ace/config/profiles/l1.yaml --steps 30 --interval 0.1
 
 # 评测骨架（仅验证流程与数据格式，measured=false，不可作为性能结论）
-bash eval/run_all.sh --profile l3 --baseline a --reps 1
+bash eval/run_all.sh --profile l1 --baseline a --reps 1
 ```
 
 ## 项目状态
 
-Agent L1 闭环、`policy_service` D2 mock 与 `eval/` 骨架已合入；真实热切换、eBPF 观测、
-三基线性能数据与 openEuler L2 联调仍在推进。接口与联调节奏见 `docs/interface.md`。
+Agent L1 闭环、`policy_service`、`eval/` harness（基线 A/B/C 状态检查、adaptive 生命周期、
+每轮摘要与 `validate` 门禁）已合入；V6 裸机联调 23/23 PASS、Windows 匹配归档复核返回 0，
+但联调结果仅作 integration-only，不计入正式性能样本。Redis GET 波动、HTTP 直方图校准、
+L2-bare 正式矩阵与报告/视频仍在推进。接口与联调节奏见 `docs/interface.md`。
 
 ## 项目里程碑
 
@@ -104,7 +107,7 @@ ace/
 ├── kernel/           # eBPF 观测、自研 scx_ace、policy_service/loader
 ├── eval/             # 评测 harness、run_all.sh、图表脚本
 ├── docker/           # Dockerfile、run-dev.sh、env-check.sh
-├── config/profiles/  # l1.yaml、l3.yaml、l2-degraded.yaml（同一套代码只换 profile）
+├── config/profiles/  # l1.yaml、l2.yaml、l2-degraded.yaml、l3.yaml、l3-d7.yaml（同一套代码只换 profile）
 ├── config/skills/    # YAML 技能编排（handle_latency_spike 等）
 ├── docs/             # interface.md、methodology.md、kernel-decision.md、tools.md
 ├── results/          # 只放 JSON 与图表，不放二进制
@@ -113,19 +116,22 @@ ace/
 
 ## 基线定义（性能项 25 分）
 
-- **基线 A**：Ubuntu 6.12.119 内核，sched_ext 不加载（原生 EEVDF）——主对照。
-- **基线 B**：固定单一专家策略（`scx_rusty` 或 `scx_lavd`）全程不切——证明自适应收益不是单策略贡献。
-- **基线 C**：openEuler 6.6 原生 EEVDF（默认内核，虚拟机）——兼容性对照，证明交付环境无退化。
+- **基线 A**：`L2-bare` openEuler 24.03-SP3 + 6.12.119，sched_ext 不加载（原生 EEVDF）——主对照。
+- **基线 B**：同一台 `L2-bare` 固定单个专家策略（默认 `scx_rusty`；其他策略须先扩展 D7
+  allowlist 并通过真机验收）全程不切——检验自适应收益是否只来自单策略。
+- **基线 C**：`L2-stock` openEuler 原生 6.6 EEVDF（若在 6.6 虚机执行须标注“VM 兼容对照”）
+  ——兼容性对照，结果标记 `appendix=true`，不与 L2-bare 主数据合并。
 
-每组 60 s 稳态、预热 10 s、重复 5 次取中位数与 IQR；固定 `performance` governor、绑 P 核、关 turbo。
+连续型 workload 60 s 稳态 + 10 s 预热（延迟/混合），吞吐编译按批次自然完成计时；
+每组 5 次取中位数与 IQR，固定 `performance` governor、关闭 turbo、按现场拓扑绑 P 核。
 详见 `docs/methodology.md`。
 
 ## 分工
 
 | 角色 | 职责 | 目录 |
 | --- | --- | --- |
-| A（内核/BPF） | 6.12 内核与 sched_ext 环境、自研 scx_ace、eBPF 观测、6.6 降级冒烟 | `kernel/` |
-| B（Agent 框架） | 决策闭环、Tool/Skill schema、路由/滞回/回滚、决策日志与回放、agentctl | `agent/` |
-| C（评测/交付） | workload harness、三基线对照、run_all.sh、镜像、文档与视频 | `eval/`、`docs/` |
+| A（内核/BPF） | 6.12 内核与 sched_ext 环境、自研 scx_ace、eBPF 观测、D7/6.6 降级冒烟 | `kernel/` |
+| B（Agent 框架） | 决策闭环、Tool/Skill schema、路由/滞回/回滚、决策日志与回放、eval harness/validate、验收审计 | `agent/`、`tests/`、`eval/` 校验部分 |
+| C（评测执行） | L2-bare 环境、三基线对照、正式采集、报告与视频 | `eval/` 执行与数据、`docs/` 报告 |
 
 接口与联调节奏见 `docs/interface.md`。

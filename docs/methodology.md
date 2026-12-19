@@ -1,6 +1,6 @@
 # 实验方法论（Methodology）
 
-版本：v0.5 · 2026-12-14。任何性能数字离开本文件描述的约束都不进报告。
+版本：v0.5 · 2026-12-14；2026-12-19 补录 §4.6 测量异常与 A 侧核查记录。任何性能数字离开本文件描述的约束都不进报告。
 
 ## 0. 本次修订
 
@@ -176,6 +176,30 @@ util = (1 - Δidle / Δtotal) × 100%
 每轮原始 JSON 至少包含：`duration_s`、`cpu_util` 及其口径（当前脚本固定为 `system-wide`，
 报告需显式注明；后续脚本再固化 `cpu_util_scope` 字段）、`jobs`、cpuset、源码树指纹、
 编译器版本、起止时间戳、返回码/错误摘要。汇总层保留中位数、IQR、样本数和被剔除轮次及原因。
+
+### 4.6 V6 联调异常与 A 侧核查记录（未冻结项）
+
+V6 裸机联调 23/23 PASS、Windows 匹配归档复核返回 0；其数据属于 **integration-only**，
+不计入正式 45 样本，也不能作为基线性能结论。当前记录如下：
+
+- **Redis GET 下降**：A 侧核对 V6 数据，固定 Rusty 的 Redis GET 较默认下降 20.24%，
+  自适应下降 21.28%；自适应计时段 162 次采样均为 Simple，目前没有证据表明下降由
+  频繁切换导致。仍需 C 在独立诊断批次中按轮换顺序比较默认、固定 Simple、固定 Rusty、
+  自适应，并保留 A 提供的落核/迁移/频率/cgroup 快照工具结果
+  （见 `kernel/policy_service/redis-diagnostic.md`、`kernel/policy_service/diagnostics.md`、
+  `kernel/policy_service/L2-bare-evidence.md`）。单次下降不得直接归因于调度策略。
+- **HTTP 直方图缺口**：V6 每轮 `hist_count` 比请求量少 25,088 条；校准口径查清前不引用
+  V6 的 p99/p999 尾延迟。完整延迟验收仍以 `socket_timeout_count == 0`、
+  `error_rate = non2xx / requests` 和正式矩阵重测为准。
+- **cpu.weight 与 watchdog 源码核查**：scx v1.0.10 的 simple/rusty/lavd/bpfland 以及
+  `scx_ace` 均未注册 `cgroup_set_weight`；组级 `cpu.weight` 效果标记为“未验证”，不能用
+  写入/读回成功证明分配生效。watchdog 超时值与退出归因按
+  `kernel/policy_service/diagnostics.md` 的源码值和日志链路核对。
+- **系统干扰项与实际落核**：正式采集仍按 §5 第 8 条；V6 及下一轮诊断中服务端、压测端、Agent、
+  observer 的实际绑核及 `irqbalance` / `tuned` / THP 状态必须在下一轮诊断与正式演练中
+  重新确认，并写入 `env-fingerprint.json` 与采集日志。
+- **冻结边界**：上述 Redis/HTTP/干扰项问题未闭环前，不把 V6 诊断或单次读数写入主结论；
+  `config/profiles/l2.yaml` 的规则/阈值保持冻结，正式 45 样本与 B 的验收审计仍按 §8 执行。
 
 ## 5. 固定变量（不固定就没有可比性）
 
