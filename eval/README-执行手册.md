@@ -463,8 +463,8 @@ print('reps     =', d.get('reps_found'), '/', d.get('reps_expected'))
 | 字段 | 取值来源 | 变了会让什么失真 |
 |---|---|---|
 | `kernel_cmdline` | `/proc/cmdline` | `isolcpus=` / `nosmt` / `maxcpus=` 会改变可用 CPU 集合，绑核口径随之失效 |
-| `tool_versions` | nginx / wrk2 / redis-server / redis-benchmark / sysbench / make / cpupower 各取版本首行；wrk2 不支持 `--version` 时记为二进制 `sha256:<前12位>` | 压测工具换版本，A/B 差值可能来自工具而非调度器 |
-| `nginx_config` | `nginx -T` 展开后取 `worker_processes` + 全文 sha256 | `auto` 会按 CPU 数起 worker，直接改变服务端并发与 p99 |
+| `tool_versions` | nginx / wrk2 / redis-server / redis-benchmark / sysbench / make / cpupower 各取版本首行；wrk2 记为 banner + **真实二进制** `sha256:<前12位>`（跳过 PATH 上的诊断包装脚本，可用 `ACE_WRK2_BIN` 指定） | 压测工具换版本，A/B 差值可能来自工具而非调度器 |
+| `nginx_config` | 优先对运行中 nginx master 的 `-c` 配置执行 `nginx -T -c`，否则默认 `nginx -T`；取 `worker_processes` + 展开全文 sha256，并记录 `config_path` | `auto` 会按 CPU 数起 worker，直接改变服务端并发与 p99；记录私有配置才能证明实际生效配置 |
 | `system_state` | `systemctl is-active irqbalance` / `tuned-adm active` / THP 生效值 | 中断搬移、CPUfreq/EPP 改写、大页策略，都会给延迟尾部加一个说不清的分量 |
 
 ```bash
@@ -477,6 +477,8 @@ print('nginx   =', d.get('nginx_config'))
 print('state   =', d.get('system_state'))
 "
 ```
+
+`scx_version` 按 `SCX_BIN_DIR/<target_policy>` 或 PATH 解析调度器二进制，不再把已安装的 `scx_rusty` 记成 `not-installed`；同组新增 `scx_binary`（真实路径 + 完整 sha256）。
 
 `system_state` 三项若为 `irqbalance=active`、THP=`always` 或 performance 系 tuned profile，
 `ace-formal.sh` 前置检查会打 `WARN` 但**不中断采集**——停服务属于改变测量条件，
@@ -611,3 +613,4 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 版本记录改为 banner 版本行 + 二进制 `sha256:<前12位>`（不判 `--version` 退出码，取输出里第一条 `wrk` 开头的 banner）；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-*` 每轮摘要（`run-01` / `run-rep-<N>`），不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用；⑥ `summarize.py` 每轮摘要扫描由 `run-rep-*` 放宽为 `run-*`（以含 `agent-summary.json` 或 `decisions.jsonl` 的目录为轮次目录，无关目录不计） |
 | 2026-12-18 | #20 P0-1/P0-2：adaptive real 每 workload×rep 自动启停 Agent，落 `run-rep-<N>-<workload>/`，记录 `lifecycle.json`（存活/退出码/validate/摘要门禁），invalid 轮不入均值；基线 C 仅 6.6、目录段加 `-appendix`、fingerprint/summary 标 `appendix=true`；schema/旧布局兼容不变 |
 | 2026-12-18 | Issue #12/#20 口径与基线状态检查：latency 字段 `timeout_rate` → `error_rate = non2xx / requests`，新增 `socket_timeout_count`（解析 wrk2 `Socket errors`）；`run_all.sh` real 模式新增基线 A `sched_ext=disabled` 检查、基线 B 自动启动/校验/仅停止自己 PID 的 `--policy` 调度器；fingerprint 新增 `sched_ext_ops` / `target_policy`；mixed v1 与系统干扰项目标状态写入 methodology |
+| 2026-12-20 | 指纹三处修正（不改指标键）：`scx_version` 支持 `SCX_BIN_DIR` 并新增 `scx_binary`（路径 + sha256）；`tool_versions.wrk2` 解析并哈希真实 ELF（跳过诊断 PATH 包装脚本），支持 `ACE_WRK2_BIN`；`nginx_config` 从运行中 nginx master 的 `-c` 读取实际私有配置（新增 `config_path`），避免误记系统默认配置 |

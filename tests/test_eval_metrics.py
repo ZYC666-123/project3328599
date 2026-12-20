@@ -1,11 +1,14 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,6 +59,83 @@ class EvalLatencyMetricsTests(unittest.TestCase):
         self.assertIn("socket_timeout_count", fields)
         self.assertNotIn("timeout_rate", fields)
 
+
+
+class EvalFingerprintTests(unittest.TestCase):
+    def test_scx_version_reads_scx_bin_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "scx_rusty"
+            exe.write_text("#!/bin/sh\necho 'scx_rusty 1.0.10'\n", encoding="utf-8")
+            exe.chmod(0o755)
+            with mock.patch.dict(os.environ, {"SCX_BIN_DIR": td, "PATH": ""}, clear=True):
+                self.assertEqual(summarize.scx_version("scx_rusty"), "scx_rusty 1.0.10")
+                info = summarize.scx_binary_info("scx_rusty")
+            self.assertEqual(info["path"], str(exe))
+            self.assertEqual(len(info["sha256"]), len("sha256:") + 64)
+
+    def test_scx_version_records_binary_when_version_flag_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "scx_rusty"
+            exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            exe.chmod(0o755)
+            with mock.patch.dict(os.environ, {"SCX_BIN_DIR": td, "PATH": ""}, clear=True):
+                version = summarize.scx_version("scx_rusty")
+            self.assertTrue(version.startswith("present ("), version)
+            self.assertIn(str(exe), version)
+
+    def test_wrk2_version_hashes_real_binary_not_path_wrapper(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wrap = root / "wrap"
+            real = root / "real"
+            wrap.mkdir()
+            real.mkdir()
+            marker = root / "wrapper-ran"
+            wrapper = wrap / "wrk2"
+            wrapper.write_text(
+                "#!/bin/sh\ntouch %s\necho 'wrk 9.9 [epoll] wrapper'\n" % marker,
+                encoding="utf-8")
+            wrapper.chmod(0o755)
+            real_bin = real / "wrk2"
+            real_bin.write_bytes(Path("/bin/true").read_bytes())
+            real_bin.chmod(0o755)
+            expected = "sha256:" + hashlib.sha256(real_bin.read_bytes()).hexdigest()[:12]
+            with mock.patch.dict(
+                    os.environ, {"PATH": "%s:%s" % (wrap, real)}, clear=True):
+                value = summarize.wrk2_version()
+            self.assertEqual(value, expected)
+            self.assertFalse(marker.exists())
+
+    def test_nginx_config_prefers_running_master_private_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            conf = root / "private-nginx.conf"
+            conf.write_text("worker_processes 1;\n", encoding="utf-8")
+            nginx = bin_dir / "nginx"
+            nginx.write_text(
+                "#!/bin/sh\n"
+                "case \" $* \" in\n"
+                "  *\" -c %s \"*) printf 'worker_processes 1;\\nserver { listen 127.0.0.1:80; }\\n' ;;\n"
+                "  *) printf 'worker_processes auto;\\n' ;;\n"
+                "esac\n" % conf, encoding="utf-8")
+            nginx.chmod(0o755)
+            proc = root / "proc"
+            pid_dir = proc / "5818"
+            pid_dir.mkdir(parents=True)
+            (pid_dir / "comm").write_text("nginx\n", encoding="utf-8")
+            (pid_dir / "cmdline").write_bytes(
+                ("nginx: master process /usr/sbin/nginx -c %s\0" % conf).encode("utf-8"))
+            with mock.patch.dict(os.environ, {"PATH": str(bin_dir)}, clear=True):
+                info = summarize.nginx_config(proc_root=str(proc))
+            self.assertEqual(info["worker_processes"], "1")
+            self.assertEqual(info["config_path"], str(conf))
+            self.assertEqual(
+                info["config_sha256"],
+                hashlib.sha256(
+                    "worker_processes 1;\nserver { listen 127.0.0.1:80; }".encode("utf-8")
+                ).hexdigest())
 
 
 def _write_json(path, doc):

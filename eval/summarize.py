@@ -171,41 +171,100 @@ def tool_version(cmd):
     return out.splitlines()[0].strip() or None
 
 
-def wrk2_version():
-    """wrk2 版本：banner 版本行 + 二进制 sha256 前 12 位，两者都取。
-
-    wrk2 不支持标准 --version（退出码非 0 并打印 usage），旧实现只看退出码会记成
-    None，换过二进制也看不出来。这里不判退出码，从 stdout/stderr 里取第一条以
-    "wrk" 开头的 banner（如 "wrk 4.0.0 [epoll] Copyright (C) 2012 Will Glozer"），
-    再拼上二进制 sha256 前 12 位，形如
-    "wrk 4.0.0 [epoll] Copyright (C) 2012 Will Glozer; sha256:<12hex>"；
-    任一取不到就只写另一项，连二进制都找不到才返回 None。
-    """
-    banner = None
+def _is_elf(path):
     try:
-        proc = subprocess.run(["wrk2", "--version"], capture_output=True, text=True)
-        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        for line in out.splitlines():
-            s = line.strip()
-            if s and s.lower().startswith("wrk"):
-                banner = s[:120]
-                break
+        with open(path, "rb") as fh:
+            return fh.read(4) == b"\x7fELF"
     except Exception:
-        pass
-    exe = shutil.which("wrk2")
-    digest = None
+        return False
+
+
+def _path_executables(name):
+    seen = set()
+    for directory in (os.environ.get("PATH") or "").split(os.pathsep):
+        path = os.path.join(directory or os.curdir, name)
+        if path in seen:
+            continue
+        seen.add(path)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            yield path
+
+
+def resolve_real_binary(name, env_var=None):
+    """Resolve the real executable, skipping command-wrapper scripts on PATH.
+
+    Diagnostic collectors may prepend temporary wrapper scripts to PATH to log
+    argv/affinity. Those scripts are not the measured tool and their own hash
+    changes between runs, so prefer an explicit override or the first ELF
+    candidate on PATH, falling back to the first executable candidate.
+    """
+    override = os.environ.get(env_var) if env_var else None
+    if override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override
+    candidates = list(_path_executables(name))
+    for path in candidates:
+        if _is_elf(path):
+            return path
+    return candidates[0] if candidates else None
+
+
+def _file_sha256_short(path, length=12):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except Exception:
+        return None
+    return "sha256:" + h.hexdigest()[:length]
+
+
+def wrk2_version():
+    """wrk2 版本：banner 版本行 + 真实二进制 sha256 前 12 位，两者都取。"""
+    exe = resolve_real_binary("wrk2", "ACE_WRK2_BIN")
+    banner = None
     if exe:
         try:
-            h = hashlib.sha256()
-            with open(exe, "rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    h.update(chunk)
-            digest = "sha256:" + h.hexdigest()[:12]
+            proc = subprocess.run([exe, "--version"], capture_output=True, text=True)
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            for line in out.splitlines():
+                s = line.strip()
+                if s and s.lower().startswith("wrk"):
+                    banner = s[:120]
+                    break
         except Exception:
-            digest = None
+            pass
+    digest = _file_sha256_short(exe) if exe else None
     if banner and digest:
         return "%s; %s" % (banner, digest)
     return banner or digest
+
+
+def resolve_scx_binary(policy="scx_rusty"):
+    if not policy or policy in ("disabled", "adaptive"):
+        policy = "scx_rusty"
+    scx_dir = os.environ.get("SCX_BIN_DIR")
+    if scx_dir:
+        path = os.path.join(scx_dir, policy)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return shutil.which(policy)
+
+
+def scx_binary_info(policy="scx_rusty"):
+    exe = resolve_scx_binary(policy)
+    return {"path": exe, "sha256": _file_sha256_short(exe, 64) if exe else None}
+
+
+def scx_version(policy="scx_rusty"):
+    exe = resolve_scx_binary(policy)
+    if not exe:
+        return "not-installed"
+    out = probe([exe, "--version"])
+    if out:
+        return out.splitlines()[0].strip() or out
+    digest = _file_sha256_short(exe)
+    return "present (%s; %s)" % (exe, digest) if digest else "present (%s)" % exe
 
 
 def tool_versions():
@@ -226,17 +285,61 @@ def tool_versions():
     }
 
 
-def nginx_config():
+def active_nginx_conf(proc_root="/proc"):
+    """Find the -c config path of the running nginx master process, if any."""
+    candidates = []
+    try:
+        entries = os.listdir(proc_root)
+    except Exception:
+        return None
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid_dir = os.path.join(proc_root, entry)
+        comm = _read_text(os.path.join(pid_dir, "comm")) or ""
+        try:
+            with open(os.path.join(pid_dir, "cmdline"), "rb") as fh:
+                raw = fh.read()
+        except Exception:
+            continue
+        if not raw:
+            continue
+        text = raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+        if comm != "nginx" and "nginx" not in text:
+            continue
+        m = re.search(r"(?:^|\s)-c\s+(\S+)", text)
+        if not m:
+            continue
+        conf = m.group(1).strip("'\"")
+        if not os.path.isabs(conf):
+            pm = re.search(r"(?:^|\s)-p\s+(\S+)", text)
+            prefix = pm.group(1).strip("'\"") if pm else ""
+            conf = os.path.join(prefix, conf) if prefix else conf
+        if os.path.isfile(conf):
+            score = 0 if "master process" in text else 1
+            candidates.append((score, conf))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def nginx_config(proc_root="/proc"):
     """nginx 实际生效配置的证据。
 
-    只记版本不够：`worker_processes auto` 会按 CPU 数起 worker，直接改变
-    服务端能吃下的并发与 p99。用 `nginx -T`（展开 include 后的全文）取配置
-    并哈希，worker_processes 单独抽出，便于一眼看出是不是 auto。
-    `nginx -T` 失败（权限/未安装）时退回读 /etc/nginx/nginx.conf 原文。
+    Prefer the running master's -c config (diagnostic harness may start nginx
+    with a private config); fall back to the default nginx -T output.
     """
-    text = probe(["nginx", "-T"])
+    active_conf = active_nginx_conf(proc_root)
+    exe = resolve_real_binary("nginx") or "nginx"
+    cmd = [exe, "-T"]
+    if active_conf:
+        cmd.extend(["-c", active_conf])
+    text = probe(cmd)
+    config_path = active_conf
     if not text:
-        text = _read_text("/etc/nginx/nginx.conf")
+        config_path = config_path or "/etc/nginx/nginx.conf"
+        text = _read_text(config_path)
     worker = None
     sha = None
     if text:
@@ -244,7 +347,8 @@ def nginx_config():
         if m:
             worker = m.group(1)
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return {"worker_processes": worker, "config_sha256": sha}
+    return {"worker_processes": worker, "config_sha256": sha,
+            "config_path": config_path if text else None}
 
 
 def system_state():
@@ -662,7 +766,8 @@ def cmd_fingerprint(args):
         "expected_fixed_vars": expected,
         "fixed_vars_unavailable": unavailable,
         "fixed_vars_mismatch": mismatch,
-        "scx_version": probe(["scx_rusty", "--version"]) or "not-installed",
+        "scx_version": scx_version(target_policy),
+        "scx_binary": scx_binary_info(target_policy),
         "gcc_version": gcc_version(),
         # 以下四组是**增量字段**（不改动上面任何已有键），用于回答"两次开机之间
         # 环境有没有变"。内核启动参数、各压测工具版本、nginx 生效配置、干扰项
