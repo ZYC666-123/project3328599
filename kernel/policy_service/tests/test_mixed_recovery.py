@@ -36,3 +36,26 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(read.call_count, count)
                 data = json.loads(Path(d, "after.json").read_text())
                 self.assertTrue(data == {} if ok else data["verified"] is False)
+
+    def test_persistent_helper_requires_kernel_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            task = root / "2050"
+            task.mkdir()
+            comm, status = task / "comm", task / "status"
+            comm.write_text("scx_ops_enable_helper\n")
+            status.write_text("Name:\tscx_ops_enable_helper\nKthread:\t1\n")
+            ab.check_processes(root)
+            for invalid in ("", "Kthread:\t0", "Kthread:\t10", "Kthread: 1\nKthread: 0"):
+                status.write_text(invalid)
+                with self.assertRaisesRegex(RuntimeError, "existing scx_ops_enable_helper"):
+                    ab.check_processes(root)
+            status.write_text("Kthread:\t1\n")
+            for other in ("scx_rusty", "scx_ops_enable_helper2", "redis-server", "sysbench"):
+                comm.write_text(other + "\n")
+                with self.assertRaisesRegex(RuntimeError, "existing " + other):
+                    ab.check_processes(root)
+            comm.write_text("scx_ops_enable_helper\n")
+            status.unlink()
+            with self.assertRaises(FileNotFoundError):
+                ab.check_processes(root)
