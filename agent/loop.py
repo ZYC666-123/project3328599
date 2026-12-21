@@ -77,6 +77,9 @@ class AgentLoop:
         self._reload_requested = False
         self._stop_requested = False
         self._stop_reason: str | None = None
+        # No policy has been confirmed active yet; the first decision may need
+        # to apply even when the classified class equals the router's default.
+        self._bootstrap_pending = True
 
     def request_reload(self) -> None:
         """Ask the loop to re-read routing settings at the next window boundary."""
@@ -209,7 +212,9 @@ class AgentLoop:
                 self._sleep(interval)
                 continue
 
-            decision = self.router.decide(observation)
+            decision = self.router.decide(
+                observation, allow_same_class=self._bootstrap_pending
+            )
             if decision is None:
                 self._sleep(interval)
                 continue
@@ -249,6 +254,7 @@ class AgentLoop:
             )
 
             if result.ok:
+                self._bootstrap_pending = False
                 if noop:
                     stats.noops += 1
                     self._pending_verification = None
@@ -324,6 +330,8 @@ class AgentLoop:
         stats.rollbacks += 1
         result = self._restore_policy(pending.from_policy)
         self.router.rollback(observation.ts)
+        if pending.from_policy is None or pending.from_class is pending.to_class:
+            self._bootstrap_pending = True
         self._append_log(
             {
                 "ts": observation.ts,

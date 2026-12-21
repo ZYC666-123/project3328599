@@ -159,6 +159,12 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 
 `apply.noop=true` 表示目标策略已经是当前策略，backend 幂等返回成功但**没有发生切换**；
 这类记录仍会写入决策日志，但只计入 `decisions` 和 `noops`，不计入 `applied`。
+
+Agent 启动后尚未确认 backend 已运行策略时，会按正常 `confirm_windows` 先产生一条
+初始化 `trigger=router` 决策；因此首条记录可能出现 `load_class_from == load_class_to`
+（例如首窗稳定分类为 `mixed`，而 Router 初始类同为 `mixed`），`policy_from` 为 `null`
+或当前仍在运行的策略。若目标策略已在运行则记 `apply.noop=true`，否则执行真实
+apply/unload；回放对首末类相同的记录按初始化决策处理。
 `policy_source=learning` 的记录由可选上下文 bandit 选出；默认 `learning.enabled=false`，
 此时仍按 `policy_map` 规则选择。学习记录用 `--compare class` 可确定性校验分类，策略差异
 单独列在回放结果的 `mismatches` 中。

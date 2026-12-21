@@ -51,7 +51,10 @@ class RecordingRouter(Router):
         super().__init__(current=LoadClass.LATENCY)
         self.seen_ts: list[int] = []
 
-    def decide(self, observation: Observation) -> Decision:
+    def decide(
+        self, observation: Observation, allow_same_class: bool = False
+    ) -> Decision:
+        del allow_same_class
         self.seen_ts.append(observation.ts)
         return Decision(
             from_class=LoadClass.LATENCY,

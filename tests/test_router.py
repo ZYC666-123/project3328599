@@ -94,6 +94,17 @@ class TestDecisionRules(unittest.TestCase):
         self.assertLessEqual(decision.confidence, 1.0)
 
 
+    def test_allow_same_class_requires_confirmation(self) -> None:
+        mixed = obs(1000, util=0.5, nr=2, p99=1000)
+        self.assertIsNone(self.router.decide(mixed))
+        self.assertIsNone(self.router.decide(mixed, allow_same_class=True))
+        decision = self.router.decide(mixed, allow_same_class=True)
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.from_class, LoadClass.MIXED)
+        self.assertEqual(decision.load_class, LoadClass.MIXED)
+        self.assertEqual(decision.policy, "scx_bpfland")
+
     def test_reload_discards_pending_confirmation(self) -> None:
         self.assertIsNone(self.router.decide(obs(1000, util=0.95, nr=8, p99=900)))
         config = RouterConfig.from_dict({"confirm_windows": 2})

@@ -145,9 +145,11 @@ class Router:
 
         return LoadClass.MIXED
 
-    def decide(self, observation: Observation) -> Decision | None:
+    def decide(
+        self, observation: Observation, allow_same_class: bool = False
+    ) -> Decision | None:
         candidate = self.classify(observation)
-        if candidate is self.current:
+        if candidate is self.current and not allow_same_class:
             self._pending = None
             self._pending_count = 0
             return None
