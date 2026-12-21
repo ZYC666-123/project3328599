@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import cast
 
 from agent.backend import BackendError, MockBackend
-from agent.decisions import DecisionLog, read_decisions
+from agent.decisions import DecisionLog, read_decisions, replay
 from agent.loop import AgentLoop
 from agent.models import ApplyResult, ErrorCode, Observation, PolicyInfo, Status
 from agent.observer import JsonlObserver
 from agent.router import LoadClass, Router, RouterConfig
-from agent.validation import validate_decision_dict
+from agent.validation import validate_decision_dict, validate_decisions
 
 
 class ListObserver:
@@ -257,6 +257,79 @@ class TestLoopResilience(unittest.TestCase):
             self.assertEqual(stats.observed_windows, 0)
             self.assertEqual(stats.empty_windows, 2)
             self.assertFalse(stats.degraded)
+
+    def test_mixed_start_applies_policy_on_disabled_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decisions.jsonl"
+            config = RouterConfig.from_dict({"policy_map": {"mixed": "scx_rusty"}})
+            mixed = [
+                Observation(ts=1_700_000_000_000 + i * 1000, util=0.55,
+                            nr_running=3.5, runq_p99_us=1200)
+                for i in range(4)
+            ]
+            loop = AgentLoop(
+                backend=MockBackend(switch_ms=0),
+                observer=ListObserver(mixed),
+                router=Router(config),
+                log=DecisionLog(path),
+                interval_ms=0,
+                echo=False,
+            )
+
+            stats = loop.run(steps=4, interval_s=0)
+
+            self.assertEqual(stats.decisions, 1)
+            self.assertEqual(stats.applied, 1)
+            self.assertEqual(stats.failed, 0)
+            self.assertEqual(validate_decisions(path)["errors"], [])
+            records = list(read_decisions(path))
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            self.assertEqual(record["load_class_from"], "mixed")
+            self.assertEqual(record["load_class_to"], "mixed")
+            self.assertIsNone(record["policy_from"])
+            self.assertEqual(record["policy_to"], "scx_rusty")
+            result = replay(path, Router(RouterConfig.from_dict(
+                {"policy_map": {"mixed": "scx_rusty"}}
+            )))
+            self.assertEqual(result.total, 1)
+            self.assertEqual(result.matched, 1)
+
+    def test_mixed_start_logs_noop_when_policy_already_active(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decisions.jsonl"
+            config = RouterConfig.from_dict({"policy_map": {"mixed": "scx_rusty"}})
+            backend = MockBackend(switch_ms=0)
+            self.assertTrue(backend.apply("scx_rusty", {}).ok)
+            mixed = [
+                Observation(ts=1_700_000_000_000 + i * 1000, util=0.55,
+                            nr_running=3.5, runq_p99_us=1200)
+                for i in range(4)
+            ]
+            loop = AgentLoop(
+                backend=backend,
+                observer=ListObserver(mixed),
+                router=Router(config),
+                log=DecisionLog(path),
+                interval_ms=0,
+                echo=False,
+            )
+
+            stats = loop.run(steps=4, interval_s=0)
+
+            self.assertEqual(stats.decisions, 1)
+            self.assertEqual(stats.applied, 0)
+            self.assertEqual(stats.noops, 1)
+            self.assertEqual(validate_decisions(path)["errors"], [])
+            record = next(iter(read_decisions(path)))
+            self.assertEqual(record["policy_from"], "scx_rusty")
+            self.assertEqual(record["policy_to"], "scx_rusty")
+            self.assertTrue(record["apply"]["noop"])
+            result = replay(path, Router(RouterConfig.from_dict(
+                {"policy_map": {"mixed": "scx_rusty"}}
+            )))
+            self.assertEqual(result.total, 1)
+            self.assertEqual(result.matched, 1)
 
     def test_decision_log_write_error_does_not_stop_the_loop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

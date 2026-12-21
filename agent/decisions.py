@@ -95,7 +95,8 @@ def replay(path: str | Path, router: Router) -> ReplayResult:
             except ValueError:
                 pass
 
-        decision = router.decide(observation)
+        same_class = record.get("load_class_from") == record.get("load_class_to")
+        decision = router.decide(observation, allow_same_class=same_class)
         expected = record.get("policy_to")
         actual = decision.policy if decision else None
         result.total += 1
