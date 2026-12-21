@@ -205,6 +205,11 @@ class EvalAdaptiveLifecycleSummaryTests(unittest.TestCase):
             reasons = summarize.judge_round(item)
             self.assertTrue(any("lifecycle:" in r for r in reasons), reasons)
 
+    def test_judge_round_accepts_planned_stop_with_null_requested(self):
+        item = summarize._round_item_from_doc(
+            "run-rep-1-latency", _agent_summary(windows=70, requested=None))
+        self.assertEqual(summarize.judge_round(item), [])
+
     def test_judge_round_requires_exact_requested_windows(self):
         item = summarize._round_item_from_doc(
             "run-rep-1-latency", _agent_summary(windows=11, requested=10))

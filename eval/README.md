@@ -58,7 +58,7 @@ latency 的 wrk2 校准口径：wrk2 在前约 10.04 s（`CALIBRATE_DELAY_MS=100
 | `--server-cpus LIST` / `--client-cpus LIST` | mixed 正式分核布局：Redis 服务端允许 CPU / redis-benchmark 绑定 CPU；两项必须同时给出，与 `--cpuset` 子集、互不相交、无共享 SMT 兄弟；sysbench/预热/nginx 仍用 `--cpuset`。省略时维持旧单 cpuset 行为 |
 | `--duration SEC` / `--warmup SEC` | 连续型负载 60 s 稳态 + 10 s 预热（仅首轮）；throughput 按批次完成计时，不使用 `--duration` |
 
-脚本不会自动启动 nginx 或 Redis，必须按执行手册预先准备。基线 B 的固定 scheduler 与 adaptive real 模式的 Agent 由 harness 自动启动并只停止自己持有的 PID（需要相应权限/`SCX_BIN_DIR`）；不接管外部 scheduler，不使用 `pkill`。Agent 每个 workload×rep 单独启动，`AGENT_STEPS = WL_WARMUP + DURATION + 10`。
+脚本不会自动启动 nginx 或 Redis，必须按执行手册预先准备。基线 B 的固定 scheduler 与 adaptive real 模式的 Agent 由 harness 自动启动并只停止自己持有的 PID（需要相应权限/`SCX_BIN_DIR`）；不接管外部 scheduler，不使用 `pkill`。Agent 每个 workload×rep 单独启动，不传 `--steps`，由 harness 在 workload 结束后以 `SIGTERM` 计划停止。
 
 ### mixed 正式分核布局（2026-12-21 起采用）
 
@@ -103,8 +103,8 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 3. 正式五轮须核对 `reps_found == reps_expected == 5`，且结果目录包含 fingerprint、raw、summary。
 4. 同时核对 `status=measured`、`measured=true`、`fixed_vars.applied`，并复核 kernel、distro、cpuset、governor、turbo；采用分核时核对 `mixed_placement` 为 `sysbench_cpus=--cpuset`、`redis_server_cpus`/`redis_client_cpus` 与现场一致。
 5. 自适应的 switch_count、degradation_rate、degraded、failed 只从 `agent-summary.json` 读取；缺失时为 null，不得推算。
-6. `run_all.sh --adaptive --mode real` 在每个 workload×rep 前启动 Agent（`--profile config/profiles/l2.yaml --steps "$AGENT_STEPS" --interval 1 --log run-rep-<N>-<workload>/decisions.jsonl --quiet`）；workload 结束时 Agent 必须仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。随后逐轮执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足即写 `lifecycle.json` 标记 invalid，不入均值。skeleton 模式只检查 socket，不启动 Agent。trap 异常退出会向自建 Agent 发 SIGTERM。
-7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`windows == requested_windows`、`validate decisions` 退出码为 0，且 `lifecycle.json` 的 `round_status=ok`（无 lifecycle 的旧布局仅按摘要校验）；rollbacks 大于 0 时需说明；提前停止或 lifecycle invalid 的轮次不得与完整轮次合并统计。
+6. `run_all.sh --adaptive --mode real` 在每个 workload×rep 前启动 Agent（`--profile config/profiles/l2.yaml --interval 1 --log run-rep-<N>-<workload>/decisions.jsonl --quiet`，不传 `--steps`）；workload 结束时 Agent 必须仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。随后逐轮执行 `validate decisions` 并由 `eval/adaptive_lifecycle.py` 检查摘要：`data_quality.requested_windows == null`（计划停止）、`requested_windows` 为空时按实际 `windows` 计算覆盖率、`observed_windows` / `usable_windows` 为正且覆盖率不低于 0.80、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足即写 `lifecycle.json` 标记 invalid，不入均值。异常早退（存活检查失败、非零退出码）、validate 失败或观测缺失仍判 invalid。skeleton 模式只检查 socket，不启动 Agent。trap 异常退出会向自建 Agent 发 SIGTERM。
+7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`reportable=true`、`data_quality.requested_windows=null`（harness 计划停止）、实际窗口覆盖率达标（observed/usable 对实际窗口）与 `validate decisions` 退出码为 0，且 `lifecycle.json` 的 `round_status=ok`（无 lifecycle 的旧布局仅按摘要校验）；rollbacks 大于 0 时需说明；仅显式 `--steps` 提前停止或 lifecycle invalid 的轮次不得与完整轮次合并统计。
 8. 所有项目记录 PASS / FAIL / BLOCKED、命令、关键输出和日志路径。未执行项写 BLOCKED。
 9. `run_all.sh` real 模式：`--baseline a` 要求 `/sys/kernel/sched_ext/state=disabled` 且无 owner，否则退出 3；`--baseline b` 由 harness 启动 `--policy` 并记录 PID，核对 `state=enabled` 与 `root/ops` 目标策略，结束时只停止自己的 PID；任一状态不符即退出 3，不接管、不 `pkill` 外部 scheduler。
 10. `--baseline c` real 模式仅在 openEuler 6.6 内核执行（非 6.6 退出 3）；结果目录段为 `c-6.6-eevdf-appendix`，`env-fingerprint.json` 与 `summary.json` 标记 `appendix=true`，不与 L2-bare 绝对值合并。

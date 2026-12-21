@@ -970,9 +970,12 @@ def judge_round(item):
     """判定单轮能否并入完整样本，返回原因列表（空列表=可并入）。
 
     判据来自 docs/interface.md §6.2 与 issue #20 P0-1，本函数只做机械比对，
-    不改阈值：schema 必须 0.2、reportable=true、failed=0、degraded=false，
-    且 windows 必须等于 requested_windows；存在 lifecycle.json 时还要求
-    workload 结束时 Agent 存活、Agent 退出码为 0、validate decisions 退出码为 0。
+    不改阈值：schema 必须 0.2、reportable=true、failed=0、degraded=false；
+    显式传入 --steps 时 windows 必须等于 requested_windows；harness 计划性
+    SIGTERM 停止的轮次 requested_windows=null，不按窗口预算比对，由
+    lifecycle.json 校验存活、退出码、validate 与按实际窗口计的覆盖率。
+    存在 lifecycle.json 时还要求 workload 结束时 Agent 存活、Agent 退出码
+    为 0、validate decisions 退出码为 0。
     """
     reasons = []
     if not item.get("found"):

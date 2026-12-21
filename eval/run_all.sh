@@ -455,17 +455,17 @@ pid_is_alive() {
 }
 
 start_adaptive_agent() {
-  local round_dir="$1" steps="$2"
+  local round_dir="$1"
   mkdir -p "$round_dir"
   (
     cd "$ROOT"
     exec "$PY" -m agent.cli run \
       --profile config/profiles/l2.yaml \
-      --steps "$steps" --interval 1 \
+      --interval 1 \
       --log "$round_dir/decisions.jsonl" --quiet
   ) >"$round_dir/agent.stdout.log" 2>"$round_dir/agent.stderr.log" &
   ADAPTIVE_PID=$!
-  echo "  adaptive Agent started: pid=$ADAPTIVE_PID steps=$steps profile=config/profiles/l2.yaml log=$round_dir/decisions.jsonl"
+  echo "  adaptive Agent started: pid=$ADAPTIVE_PID profile=config/profiles/l2.yaml log=$round_dir/decisions.jsonl (planned SIGTERM stop)"
 }
 
 stop_adaptive_agent() {
@@ -493,83 +493,15 @@ stop_adaptive_agent() {
 }
 
 finalize_adaptive_round() {
-  local round_dir="$1" alive="$2" steps="$3" exit_code="$4"
+  local round_dir="$1" alive="$2" exit_code="$3"
   local validate_rc=0 result
   ( cd "$ROOT" && "$PY" -m agent.cli validate decisions "$round_dir/decisions.jsonl" ) \
     >"$round_dir/validate.log" 2>&1 || validate_rc=$?
-  result="$("$PY" - "$round_dir/lifecycle.json" "$round_dir/agent-summary.json" "$round_dir" "$alive" "$exit_code" "$validate_rc" "$steps" <<'PY'
-import json
-import os
-import sys
-
-out, summary_path, round_dir, alive, exit_code, validate_rc, steps = sys.argv[1:]
-alive = alive == "1"
-exit_code = int(exit_code)
-validate_rc = int(validate_rc)
-reasons = []
-if not alive:
-    reasons.append("Agent 在 workload 结束时已不在运行")
-if exit_code == 130:
-    reasons.append("Agent interrupted (exit 130)")
-elif exit_code != 0:
-    reasons.append("Agent failed (exit %d); see agent.stderr.log" % exit_code)
-if validate_rc != 0:
-    reasons.append("validate decisions exited %d; see validate.log" % validate_rc)
-
-summary_ok = False
-summary_reasons = []
-try:
-    with open(summary_path, encoding="utf-8") as f:
-        doc = json.load(f)
-except Exception as exc:
-    summary_reasons.append("agent-summary.json missing or unreadable: %s" % exc)
-else:
-    dq = doc.get("data_quality") or {}
-    if doc.get("windows") != dq.get("requested_windows"):
-        summary_reasons.append(
-            "windows=%r != data_quality.requested_windows=%r"
-            % (doc.get("windows"), dq.get("requested_windows")))
-    if dq.get("reportable") is not True:
-        summary_reasons.append("data_quality.reportable=%r" % (dq.get("reportable"),))
-    if doc.get("failed") != 0:
-        summary_reasons.append("failed=%r" % (doc.get("failed"),))
-    if doc.get("degraded") is not False:
-        summary_reasons.append("degraded=%r" % (doc.get("degraded"),))
-    summary_ok = not summary_reasons
-reasons.extend(summary_reasons)
-
-if exit_code == 0:
-    exit_status = "ok"
-elif exit_code == 130:
-    exit_status = "interrupted"
-else:
-    exit_status = "failed"
-round_status = "ok" if not reasons else "invalid"
-lifecycle = {
-    "schema_version": "0.1",
-    "round": os.path.basename(round_dir.rstrip(os.sep)),
-    "agent_profile": "config/profiles/l2.yaml",
-    "agent_steps": int(steps),
-    "agent_alive_at_workload_end": alive,
-    "agent_exit_code": exit_code,
-    "exit_status": exit_status,
-    "validate_decisions_exit_code": validate_rc,
-    "summary_ok": summary_ok,
-    "summary_reasons": summary_reasons,
-    "round_status": round_status,
-    "invalid_reasons": reasons,
-}
-with open(out, "w", encoding="utf-8") as f:
-    json.dump(lifecycle, f, ensure_ascii=False, indent=2)
-    f.write("\n")
-if reasons:
-    print("invalid: " + "; ".join(reasons))
-else:
-    print("ok")
-PY
-)"
+  result="$("$PY" "$ROOT/eval/adaptive_lifecycle.py" \
+    --round-dir "$round_dir" --alive "$alive" \
+    --exit-code "$exit_code" --validate-rc "$validate_rc")"
   if [[ "$result" == "ok" ]]; then
-    echo "  adaptive round ok: $round_dir (exit=0 validate=0)"
+    echo "  adaptive round ok: $round_dir (planned stop, validate=0)"
   else
     echo "  [warn] adaptive round $round_dir $result" >&2
   fi
@@ -698,8 +630,7 @@ for WL in latency throughput mixed; do
     ROUND_DIR=""
     if [[ "$ADAPTIVE" -eq 1 && "$MODE" == "real" ]]; then
       ROUND_DIR="$OUT/run-rep-${REP}-${WL}"
-      AGENT_STEPS=$((WL_WARMUP + DURATION + 10))
-      start_adaptive_agent "$ROUND_DIR" "$AGENT_STEPS"
+      start_adaptive_agent "$ROUND_DIR"
     fi
     WL_RC=0
     WL_EXTRA=()
@@ -729,7 +660,7 @@ for WL in latency throughput mixed; do
       fi
       stop_adaptive_agent
       AGENT_RC="$ADAPTIVE_STOP_RC"
-      finalize_adaptive_round "$ROUND_DIR" "$AGENT_ALIVE" "$AGENT_STEPS" "$AGENT_RC"
+      finalize_adaptive_round "$ROUND_DIR" "$AGENT_ALIVE" "$AGENT_RC"
     fi
     assert_baseline_state || exit 3
     "$PY" "$ROOT/eval/summarize.py" merge --dir "$OUT" --rep "$REP"
