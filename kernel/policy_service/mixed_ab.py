@@ -102,18 +102,32 @@ def recovery(folder, fingerprint, record):
     require(after == fingerprint, "environment drift")
 
 
+def check_processes(root=Path("/proc")):
+    # Linux 6.12.119 scx_ops_enable() caches a static kthread_worker.
+    # A matching comm alone is not evidence that a task is a kernel thread.
+    for p in root.glob("[0-9]*/comm"):
+        try:
+            name = p.read_text().rstrip("\n")
+            if name == "scx_ops_enable_helper":
+                status = p.with_name("status").read_text().splitlines()
+                flags = [line.split() for line in status if line.startswith("Kthread:")]
+                if flags == [["Kthread:", "1"]]:
+                    print("kernel helper retained:", p.parent.name, name, flush=True)
+                    continue
+        except FileNotFoundError:
+            if not p.parent.exists():
+                continue
+            raise
+        require(not name.startswith("scx_") and name not in
+                ("redis-server", "nginx", "redis-benchmark", "sysbench"), "existing " + name)
+
+
 def identity():
     require(os.geteuid() == 0 and os.uname().release.startswith("6.12.119"), "need L2 root 6.12.119")
     require("openEuler" in Path("/etc/os-release").read_text(), "wrong OS")
     require(set(range(16)) <= os.sched_getaffinity(0), "missing CPUs")
     require(state() == ("disabled", ""), "SCX busy")
-    for p in Path("/proc").glob("[0-9]*/comm"):
-        try:
-            name = p.read_text().strip()
-        except FileNotFoundError:
-            continue
-        require(not name.startswith("scx_") and name not in
-                ("redis-server", "nginx", "redis-benchmark", "sysbench"), "existing " + name)
+    check_processes()
     for port in (80, 6379):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
