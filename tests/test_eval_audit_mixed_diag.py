@@ -102,6 +102,15 @@ def write_bundle(root, files, zipped=False):
 
 
 class MixedDiagnosticAuditTests(unittest.TestCase):
+    def test_split_masks(self):
+        plan = dict(server="0", client="2", siblings={"0": "0-1", "2": "2-3"})
+        errors = []
+        self.assertEqual(audit._masks(dict(placement=plan), errors), ("0", "2"))
+        self.assertFalse(errors)
+        plan["siblings"]["2"] = "0-3"
+        audit._masks(dict(placement=plan), errors)
+        self.assertTrue(errors)
+
     def test_good_bundle_dir_and_zip(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "ace-mixed-test"

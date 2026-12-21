@@ -193,7 +193,38 @@ def _audit_state(label, rows, is_b, completed, errors, warnings):
     return pids, len(pairs)
 
 
-def _audit_samples(label, rows, is_b, pids, errors, warnings):
+def _masks(fp, errors):
+    if not fp or "placement" not in fp:
+        return ALL, CLIENT
+
+    def expand(spec):
+        result = set()
+        for part in spec.split(","):
+            if not re.fullmatch(r"[0-9]+(?:-[0-9]+)?", part):
+                raise ValueError
+            bounds = list(map(int, part.split("-")))
+            if not 0 <= bounds[0] <= bounds[-1] < 16:
+                raise ValueError
+            result.update(range(bounds[0], bounds[-1]+1))
+        return result
+
+    try:
+        plan = fp["placement"]
+        server, client = plan["server"], plan["client"]
+        left, right = expand(server), expand(client)
+        if left & right:
+            raise ValueError
+        for cpu in left | right:
+            group = expand(plan["siblings"][str(cpu)])
+            if cpu not in group or group & (right if cpu in left else left):
+                raise ValueError
+        return server, client
+    except (AttributeError, ValueError, TypeError, KeyError):
+        errors.append("invalid placement or shared physical core")
+        return ALL, CLIENT
+
+
+def _audit_samples(label, rows, is_b, pids, errors, warnings, masks=(ALL, CLIENT)):
     if not rows:
         errors.append("%s: empty or missing samples/window.jsonl" % label)
         return {}
@@ -236,7 +267,7 @@ def _audit_samples(label, rows, is_b, pids, errors, warnings):
             role = "server" if pid == server_pid else "client" if pid == client_pid else None
             if role is None:
                 continue
-            expected_mask = ALL if role == "server" else CLIENT
+            expected_mask = masks[0] if role == "server" else masks[1]
             if not _pair_ok(pair, is_b):
                 errors.append("%s: %s sampled under wrong policy %s" % (label, role, pair))
             if thread.get("allowed") != expected_mask:
@@ -391,6 +422,7 @@ def audit_package(path, code_dir=None):
               if before is not None else None)
         if fp is not None:
             fingerprints[label] = fp
+        masks = _masks(fp, errors)
         label_info = dict(completed=label in completed)
         rows = _load_jsonl(bundle, prefix + "state.jsonl", errors, warnings)
         pids, state_count = _audit_state(
@@ -401,7 +433,7 @@ def audit_package(path, code_dir=None):
                 errors.append("%s: completed trial has result errors: %s" % (label, result["errors"]))
             if isinstance(rows, list):
                 sample_rows = _load_jsonl(bundle, prefix + "samples/window.jsonl", errors, warnings)
-                label_info.update(_audit_samples(label, sample_rows, is_b, pids, errors, warnings))
+                label_info.update(_audit_samples(label, sample_rows, is_b, pids, errors, warnings, masks))
             label_info.update(_audit_completed_trial(bundle, label, pids, errors, warnings))
         else:
             if isinstance(result, dict) and not result.get("errors"):
