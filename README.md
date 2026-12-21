@@ -23,36 +23,30 @@ openEuler 24.03-LTS-SP3，6.6 仅作为兼容与降级路径。P 核 cpuset 按�
 （B 机为 `0–15`，不得复制到其他机器），governor=performance、turbo=off、cgroup v2，
 详见 `docs/methodology.md`。
 
-## 三层架构
+## 系统架构
+
+项目采用“观测—决策—执行—验效”的事件驱动闭环，Agent、策略服务、内核调度器与评测 harness 在同一仓库内协同：
 
 ```
                  ┌──────────────────────────────────────────────┐
-                 │                  Agent (本项目)               │
+                 │                ACE Agent (agent/)            │
  观测 JSONL 1Hz  │  observer ──► router(规则+滞回+驻留) ──► loop │
  /var/lib/ace/   │      ▲                  │                    │
  observations    │      │                  ▼                    │
                  │  decisions.jsonl   SchedulerBackend          │
                  └───────────────────────┬──────────────────────┘
                                          │ apply/status/unload
-                                 policy_service (队友实现)
+                                 policy_service (kernel/policy_service)
                                          │
                                  /sys/kernel/sched_ext
-                              scx_simple / scx_rusty / scx_lavd ...
+                       scx_simple / scx_rusty / scx_lavd / scx_ace
 ```
 
-- **观测层**：eBPF 采集 `sched_switch`/`sched_wakeup`、runnable latency 分位、PSI、cgroup 用量，
-  聚合成 1 秒窗口特征向量（`docs/interface.md` 定义 schema）。
-- **决策层**：规则状态机 + 阈值滞回 + 最小驻留 2.5 s，负载分四类；
-  内置可选的上下文 bandit（`router.learning.enabled`，默认关闭，UCB + 经验回放；
-  `reward_mode=binary|graded`，默认二值奖励保证可复现），策略选择仍受 backend
-  `/policies` 白名单约束。LLM 只做离线参数搜索与日志解释，不进在线决策链。
-- **执行层**：只依赖 `SchedulerBackend` 抽象（`agent/backend.py`），
-  提供 `MockBackend`（离线单测/演示）与 `HttpBackend`（对接队友的 policy_service）。
-  另有 `act.cgroup` 工具，可向 profile 白名单内的已有 cgroup 写 `cpu.weight` / `cpu.max`
-  （默认关闭，不创建 cgroup、不迁移进程）。
-- **降级模式**：内核无 sched_ext（`E_NOT_SUPPORTED`）或 watchdog 触发 `fallback=true` 时，
-  自动停止 scx 切换、标记 `degraded` 并记录原因；可按 profile 选择写入已有 cgroup 的
-  `cpu.weight` / `cpu.max`（默认关闭，Agent 不创建或迁移 cgroup）。
+- **观测层**：`kernel/observer` 通过 eBPF 采集 `sched_switch`/`sched_wakeup`、runnable latency 分位、PSI、cgroup 用量，聚合成 1 秒窗口特征向量；`agent/observer.py` 按 `docs/interface.md` schema 读取 JSONL 观测。
+- **决策层**：`agent/router.py` 以规则状态机 + 阈值滞回 + 最小驻留 2.5 s 将负载分四类；内置可选的上下文 bandit（`router.learning.enabled`，默认关闭，UCB + 经验回放；`reward_mode=binary|graded`，默认二值奖励保证可复现），策略选择受 backend `/policies` 白名单约束。LLM 只做离线参数搜索与日志解释，不进在线决策链；`agent/verification.py` 负责切换后验效与回滚。
+- **执行层**：`agent/backend.py` 定义 `SchedulerBackend` 抽象，提供 `MockBackend`（离线单测/演示）与 `HttpBackend`；`kernel/policy_service/` 提供真实策略服务，负责 sched_ext 调度器的 apply/status/unload、切换失败回滚与 watchdog 状态监测；`kernel/scx_ace/` 提供自研调度器。另有 `act.cgroup` 工具，可向 profile 白名单内的已有 cgroup 写 `cpu.weight` / `cpu.max`（默认关闭，不创建 cgroup、不迁移进程）。
+- **评测闭环**：`eval/` 提供 `run_all.sh`、三基线执行、每轮摘要与图表生成，并与 `agent` 的 decisions / agent-summary 对接，形成可复现的数据质量门禁。
+- **降级模式**：内核无 sched_ext（`E_NOT_SUPPORTED`）或 watchdog 触发 `fallback=true` 时，自动停止 scx 切换、标记 `degraded` 并记录原因；可按 profile 选择写入已有 cgroup 的 `cpu.weight` / `cpu.max`（默认关闭，Agent 不创建或迁移 cgroup）。
 
 ## 快速开始（L1，无需 sched_ext）
 

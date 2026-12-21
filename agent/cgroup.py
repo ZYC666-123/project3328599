@@ -218,6 +218,7 @@ class CgroupConfig:
 class DegradationController(Protocol):
     def apply(self) -> dict:
         """Apply the degraded-mode controls and return a loggable result."""
+        ...
 
 
 @dataclass(frozen=True)

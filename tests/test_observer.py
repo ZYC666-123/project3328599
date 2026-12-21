@@ -48,6 +48,7 @@ class TestJsonlObserver(unittest.TestCase):
 
             first = observer.next_observation()
             self.assertIsNotNone(first)
+            assert first is not None
             self.assertEqual(first.ts, 2000)
             self.assertIsNone(observer.next_observation())
 
@@ -55,6 +56,7 @@ class TestJsonlObserver(unittest.TestCase):
                 handle.write(second[20:])
             last = observer.next_observation()
             self.assertIsNotNone(last)
+            assert last is not None
             self.assertEqual(last.ts, 3000)
 
     def test_bad_lines_are_skipped(self) -> None:
@@ -71,6 +73,7 @@ class TestJsonlObserver(unittest.TestCase):
             observer = JsonlObserver(path)
             result = observer.next_observation()
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 4000)
             diagnostics = observer.diagnostics()
             self.assertEqual(diagnostics["kind"], "jsonl")
@@ -86,6 +89,7 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
 
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 2000)
             diagnostics = observer.diagnostics()
             self.assertEqual(diagnostics["invalid_records"], 1)
@@ -100,6 +104,7 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
 
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 3)
             diagnostics = observer.diagnostics()
             self.assertEqual(diagnostics["invalid_records"], 1)
@@ -129,13 +134,16 @@ class TestJsonlObserver(unittest.TestCase):
             path = Path(tmp) / "observations.jsonl"
             path.write_bytes(line(2000))
             observer = JsonlObserver(path)
-            self.assertEqual(observer.next_observation().ts, 2000)
+            first = observer.next_observation()
+            assert first is not None
+            self.assertEqual(first.ts, 2000)
 
             rotated = Path(tmp) / "observations.jsonl.1"
             os.replace(path, rotated)
             path.write_bytes(line(3000) + line(4000))
             result = observer.next_observation()
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 4000)
 
     def test_truncation_resets_offset(self) -> None:
@@ -143,11 +151,14 @@ class TestJsonlObserver(unittest.TestCase):
             path = Path(tmp) / "observations.jsonl"
             path.write_bytes(line(2000) + line(3000))
             observer = JsonlObserver(path)
-            self.assertEqual(observer.next_observation().ts, 3000)
+            first = observer.next_observation()
+            assert first is not None
+            self.assertEqual(first.ts, 3000)
 
             path.write_bytes(line(4000))
             result = observer.next_observation()
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 4000)
 
     def test_same_size_rewrite_is_detected(self) -> None:
@@ -155,7 +166,9 @@ class TestJsonlObserver(unittest.TestCase):
             path = Path(tmp) / "observations.jsonl"
             path.write_bytes(line(2000))
             observer = JsonlObserver(path)
-            self.assertEqual(observer.next_observation().ts, 2000)
+            first = observer.next_observation()
+            assert first is not None
+            self.assertEqual(first.ts, 2000)
 
             replacement = line(3000)
             self.assertEqual(len(replacement), len(line(2000)))
@@ -163,6 +176,7 @@ class TestJsonlObserver(unittest.TestCase):
             result = observer.next_observation()
 
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 3000)
             self.assertEqual(observer.diagnostics()["truncations"], 1)
 
@@ -171,12 +185,15 @@ class TestJsonlObserver(unittest.TestCase):
             path = Path(tmp) / "observations.jsonl"
             path.write_bytes(line(2000))
             observer = JsonlObserver(path)
-            self.assertEqual(observer.next_observation().ts, 2000)
+            first = observer.next_observation()
+            assert first is not None
+            self.assertEqual(first.ts, 2000)
 
             path.write_bytes(line(3000) + line(4000))
             result = observer.next_observation()
 
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 4000)
             self.assertEqual(observer.diagnostics()["truncations"], 1)
 
@@ -225,6 +242,7 @@ class TestJsonlObserverBackpressure(unittest.TestCase):
                 handle.write(b"\n" + line(5000))
             result = observer.next_observation()
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 5000)
 
     def test_backlog_only_decodes_latest_line(self) -> None:
@@ -245,6 +263,7 @@ class TestJsonlObserverBackpressure(unittest.TestCase):
                 result = observer.next_observation()
 
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 500)
             self.assertEqual(decoded, [500])
 
@@ -256,6 +275,7 @@ class TestJsonlObserverBackpressure(unittest.TestCase):
             with mock.patch.object(JsonlObserver, "MAX_READ_BYTES", 200):
                 result = observer.next_observation()
             self.assertIsNotNone(result)
+            assert result is not None
             self.assertEqual(result.ts, 100)
 
 

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "config" / "profiles" / "l1.yaml"
 
 
-def observed_stats(count: int, requested: int | None = None, **kwargs) -> LoopStats:
+def observed_stats(count: int, requested: int | None = None, **kwargs: Any) -> LoopStats:
     requested = count if requested is None else requested
     stats = LoopStats(
         windows=requested,
@@ -87,6 +88,7 @@ class TestDataQualityVerdict(unittest.TestCase):
 
     def test_timestamp_coverage_detects_data_holes(self) -> None:
         stats = observed_stats(3)
+        assert stats.first_ts is not None
         stats.last_ts = stats.first_ts + 10_000
 
         quality = build_data_quality(stats)

@@ -137,8 +137,9 @@ def resolve_reference(path: str, scope: dict) -> Any:
 
 def resolve_args(value: Any, scope: dict) -> Any:
     if isinstance(value, str):
-        if _REFERENCE.fullmatch(value):
-            return resolve_reference(_REFERENCE.fullmatch(value).group(1), scope)
+        match = _REFERENCE.fullmatch(value)
+        if match is not None:
+            return resolve_reference(match.group(1), scope)
         return _REFERENCE.sub(lambda match: str(resolve_reference(match.group(1), scope)), value)
     if isinstance(value, dict):
         return {key: resolve_args(item, scope) for key, item in value.items()}

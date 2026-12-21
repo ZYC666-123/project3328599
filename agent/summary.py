@@ -37,7 +37,7 @@ def _source_quality(source: dict | None) -> dict | None:
         "invalid_records",
         "skipped_records",
     )
-    quality = {"kind": str(source.get("kind", "unknown"))}
+    quality: dict[str, str | int] = {"kind": str(source.get("kind", "unknown"))}
     for key in keys:
         quality[key] = int(source.get(key, 0) or 0)
     return quality
@@ -169,4 +169,7 @@ def build_data_quality(stats: LoopStats, source: dict | None = None) -> dict:
 
 def observer_diagnostics(observer: object) -> dict | None:
     diagnostics = getattr(observer, "diagnostics", None)
-    return diagnostics() if callable(diagnostics) else None
+    if not callable(diagnostics):
+        return None
+    result = diagnostics()
+    return result if isinstance(result, dict) else None

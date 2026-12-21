@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any, Callable, cast
 
 from agent.cli import (
     _install_reload_handler,
@@ -29,7 +30,12 @@ PROFILE = ROOT / "config" / "profiles" / "l1.yaml"
 class HookObserver:
     """Calls a hook after returning the N-th observation, like a signal arriving."""
 
-    def __init__(self, observations: list[Observation], hook, at: int):
+    def __init__(
+        self,
+        observations: list[Observation],
+        hook: Callable[[], None],
+        at: int,
+    ) -> None:
         self._observations = list(observations)
         self._hook = hook
         self._at = at
@@ -44,7 +50,7 @@ class HookObserver:
 
 
 class RecordingBackend:
-    def __init__(self):
+    def __init__(self) -> None:
         self.ops: str | None = "scx_simple"
         self.applies: list[str] = []
 
@@ -58,6 +64,9 @@ class RecordingBackend:
 
     def unload(self) -> None:
         self.ops = None
+
+    def list_policies(self) -> list[PolicyInfo]:
+        return []
 
 
 class RotatingBackend(RecordingBackend):
@@ -79,8 +88,13 @@ def latency(ts: int) -> Observation:
     return Observation(ts=ts, util=0.4, runq_p99_us=4000)
 
 
-def make_loop(tmp: str, observations, hook_at: int, loader):
-    holder = {}
+def make_loop(
+    tmp: str,
+    observations: list[Observation],
+    hook_at: int,
+    loader: Callable[[], tuple[RouterConfig, VerificationConfig]],
+) -> AgentLoop:
+    holder: dict[str, AgentLoop] = {}
     loop = AgentLoop(
         backend=RecordingBackend(),
         observer=HookObserver(
@@ -121,7 +135,9 @@ class TestRuntimeReload(unittest.TestCase):
 
             self.assertEqual(loads["count"], 1)
             self.assertEqual(stats.failed, 0)
-            self.assertEqual(loop.backend.applies, ["scx_simple", "scx_ace"])
+            backend = loop.backend
+            assert isinstance(backend, RecordingBackend)
+            self.assertEqual(backend.applies, ["scx_simple", "scx_ace"])
             self.assertIs(loop.router.current, LoadClass.LATENCY)
             self.assertEqual(loop.verifier.config.max_regression_pct, 25.0)
             decisions = list(read_decisions(loop.log.path))
@@ -181,6 +197,7 @@ class TestRuntimeReload(unittest.TestCase):
 
             decision = router.decide(probe)
             self.assertIsNotNone(decision)
+            assert decision is not None
             self.assertEqual(decision.policy, "scx_ace")
             self.assertEqual(decision.policy_source, "learning")
 
@@ -216,7 +233,7 @@ class TestRuntimeReload(unittest.TestCase):
                 self.requested += 1
 
         loop = StubLoop()
-        previous = _install_reload_handler(loop)
+        previous = _install_reload_handler(cast(Any, loop))
         try:
             os.kill(os.getpid(), signal.SIGHUP)
             time.sleep(0.02)

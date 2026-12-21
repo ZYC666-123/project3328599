@@ -44,6 +44,7 @@ class L2ProfileTest(unittest.TestCase):
     def test_observer_is_jsonl_at_runtime_path(self) -> None:
         observer = observer_from_profile(self.profile)
         self.assertIsInstance(observer, JsonlObserver)
+        assert isinstance(observer, JsonlObserver)
         self.assertEqual(
             self.profile["observer"]["path"], "/var/lib/ace/observations.jsonl"
         )

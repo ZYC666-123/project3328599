@@ -383,14 +383,16 @@ class AgentLoop:
         if stats.first_ts is None:
             stats.first_ts = ts
         else:
-            delta = ts - stats.last_ts
-            if delta < 0:
-                stats.ts_regressions += 1
-            elif delta == 0:
-                stats.duplicate_ts += 1
-            elif delta > window_ms * 1.5:
-                stats.ts_gaps += 1
-                stats.max_gap_ms = max(stats.max_gap_ms, delta)
+            previous = stats.last_ts
+            if previous is not None:
+                delta = ts - previous
+                if delta < 0:
+                    stats.ts_regressions += 1
+                elif delta == 0:
+                    stats.duplicate_ts += 1
+                elif delta > window_ms * 1.5:
+                    stats.ts_gaps += 1
+                    stats.max_gap_ms = max(stats.max_gap_ms, delta)
         stats.last_ts = ts
 
     def _verification_reward(self, verification: VerificationResult) -> float:

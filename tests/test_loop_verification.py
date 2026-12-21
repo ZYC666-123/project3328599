@@ -9,7 +9,7 @@ from pathlib import Path
 
 from agent.decisions import DecisionLog, read_decisions
 from agent.loop import AgentLoop
-from agent.models import ApplyResult, Observation, Status
+from agent.models import ApplyResult, Observation, PolicyInfo, Status
 from agent.router import LoadClass, Router
 from agent.verification import VerificationConfig
 
@@ -42,6 +42,9 @@ class RecordingBackend:
     def unload(self) -> None:
         self.unloads += 1
         self.ops = None
+
+    def list_policies(self) -> list[PolicyInfo]:
+        return []
 
 
 def obs(ts: int, *, util: float = 0.5, p99: float = 3000.0) -> Observation:

@@ -47,6 +47,7 @@ class TestCgroupConfig(unittest.TestCase):
             }
         )
         self.assertIsInstance(controller, CgroupDegradation)
+        assert isinstance(controller, CgroupDegradation)
         self.assertEqual(controller.config.cpu_weight, 50)
 
 
@@ -258,15 +259,18 @@ class TestCgroupActuator(unittest.TestCase):
                 CgroupActionConfig(enabled=True, root=root, allowed_paths=frozenset({"ace.slice"}))
             )
 
-            for kwargs in (
-                {"cpu_weight": 0},
-                {"cpu_weight": 10001},
-                {"cpu_max": "100"},
-                {"cpu_max": "0 100000"},
-                {},
-            ):
-                with self.subTest(kwargs=kwargs):
-                    result = actuator.apply("ace.slice", **kwargs)
+            cases: tuple[tuple[int | None, str | None], ...] = (
+                (0, None),
+                (10001, None),
+                (None, "100"),
+                (None, "0 100000"),
+                (None, None),
+            )
+            for cpu_weight, cpu_max in cases:
+                with self.subTest(cpu_weight=cpu_weight, cpu_max=cpu_max):
+                    result = actuator.apply(
+                        "ace.slice", cpu_weight=cpu_weight, cpu_max=cpu_max
+                    )
                     self.assertFalse(result["ok"])
                     self.assertFalse(result["applied"])
             self.assertFalse((root / "ace.slice" / "cpu.weight").exists())
