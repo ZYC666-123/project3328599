@@ -26,6 +26,7 @@ def load_module(name: str, path: Path) -> Any:
 latency = load_module("ace_run_latency", ROOT / "eval" / "workloads" / "run_latency.py")
 emit = load_module("ace_eval_emit", ROOT / "eval" / "workloads" / "_emit.py")
 summarize = load_module("ace_eval_summarize", ROOT / "eval" / "summarize.py")
+mixed = load_module("ace_run_mixed", ROOT / "eval" / "workloads" / "run_mixed.py")
 
 
 class EvalLatencyMetricsTests(unittest.TestCase):
@@ -273,6 +274,86 @@ class EvalAdaptiveLifecycleSummaryTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             doc = json.loads((Path(td) / "summary.json").read_text(encoding="utf-8"))
             self.assertIs(doc.get("appendix"), True)
+
+class EvalMixedSplitTests(unittest.TestCase):
+    def _write_smt(self, root, cpus=range(16)):
+        for cpu in cpus:
+            base = cpu - (cpu % 2)
+            path = Path(root) / ("cpu%d" % cpu) / "topology" / "thread_siblings_list"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("%d-%d\n" % (base, base + 1), encoding="utf-8")
+
+    def test_parse_and_format_cpu_list(self):
+        self.assertEqual(mixed.parse_cpu_list("0-3,5,7-8"), [0, 1, 2, 3, 5, 7, 8])
+        self.assertEqual(mixed.format_cpu_list([0, 1, 2, 3, 5, 7, 8]), "0-3,5,7-8")
+        for bad in ("", "0-", "3-1", "x", "0,,1"):
+            with self.assertRaises(ValueError):
+                mixed.parse_cpu_list(bad)
+
+    def test_validate_split_accepts_disjoint_non_smt_groups(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._write_smt(td)
+            placement = mixed.validate_split("0-15", "0-7", "8-15", sysfs_cpu_root=td)
+        self.assertEqual(placement, {
+            "sysbench_cpus": "0-15",
+            "redis_server_cpus": "0-7",
+            "redis_client_cpus": "8-15",
+        })
+
+    def test_validate_split_rejects_bad_layouts(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._write_smt(td)
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                mixed.validate_split("0-15", "0-8", "8-15", sysfs_cpu_root=td)
+            with self.assertRaisesRegex(ValueError, "share physical core"):
+                mixed.validate_split("0-15", "0-6", "7-15", sysfs_cpu_root=td)
+            with self.assertRaisesRegex(ValueError, "not within"):
+                mixed.validate_split("0-14", "0-7", "8-15", sysfs_cpu_root=td)
+            with self.assertRaisesRegex(ValueError, "cannot read SMT topology"):
+                mixed.validate_split("0-15", "0-7", "8-15",
+                                     sysfs_cpu_root=Path(td) / "missing")
+
+    def test_redis_server_affinity_checks_all_threads(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "proc" / "123"
+            for tid, allowed in (("123", "0-7"), ("124", "0-7")):
+                task = root / "task" / tid
+                task.mkdir(parents=True)
+                (task / "status").write_text(
+                    "Name:\tredis-server\nCpus_allowed_list:\t%s\n" % allowed,
+                    encoding="utf-8")
+            self.assertEqual(mixed.thread_allowed_lists(123, proc_root=Path(td) / "proc"),
+                             {"123": "0-7", "124": "0-7"})
+            with mock.patch.object(mixed, "redis_info_server",
+                                   return_value="redis_version:7.0\nprocess_id:123\n"):
+                pid, actual = mixed.redis_server_affinity(
+                    "127.0.0.1", 6379, "0-7", proc_root=Path(td) / "proc")
+                self.assertEqual(pid, 123)
+                self.assertEqual(set(actual.values()), {"0-7"})
+                with self.assertRaisesRegex(ValueError, "affinity mismatch"):
+                    mixed.redis_server_affinity(
+                        "127.0.0.1", 6379, "8-15", proc_root=Path(td) / "proc")
+
+    def test_emit_and_fingerprint_record_placement(self):
+        args = types.SimpleNamespace(
+            workload="mixed", rep=1, profile="l2-bare", baseline="a",
+            mode="skeleton", duration=60, warmup=10, cpuset="0-15",
+            server_cpus="0-7", client_cpus="8-15",
+        )
+        payload = emit.skeleton_payload(args, "see run_mixed.py")
+        self.assertEqual(payload["mixed_placement"], {
+            "sysbench_cpus": "0-15",
+            "redis_server_cpus": "0-7",
+            "redis_client_cpus": "8-15",
+        })
+        args.server_cpus = args.client_cpus = ""
+        self.assertNotIn("mixed_placement", emit.skeleton_payload(args, "see run_mixed.py"))
+        self.assertEqual(
+            summarize.mixed_placement_doc("0-15", "0-07", "8-15"),
+            {"sysbench_cpus": "0-15", "redis_server_cpus": "0-7",
+             "redis_client_cpus": "8-15"})
+        self.assertIsNone(summarize.mixed_placement_doc("0-15", "", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

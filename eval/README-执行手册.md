@@ -308,6 +308,21 @@ python3 eval/summarize.py cpuset --expect 0-15    # 与本机实测不符时退�
 `cpuset_matches_detected`，报告可以直接引用"这 N 个核是怎么定出来的"。
 验收第 3 条据此判断，**不再比对字面 `0-15`**。
 
+#### mixed 正式分核布局（2026-12-21 起）
+
+正式 mixed（A / B / adaptive 都适用）采用：**Redis 服务端 0–7、redis-benchmark 8–15、sysbench/预热/nginx 仍 0–15**。两组必须不相交、无共享 SMT 兄弟且都在 P 核 `--cpuset` 内；换机先按现场拓扑确认，不能直接照抄。
+
+先让 Redis 服务端实际亲和到 `0-7`（服务重启后要重做；想持久化可给 redis-server 加 systemd drop-in `CPUAffinity=0-7`）：
+
+```bash
+sudo systemctl start nginx redis-server
+RPID="$(systemctl show -p MainPID --value redis-server)"
+for tid in /proc/"$RPID"/task/*; do sudo taskset -pc 0-7 "${tid##*/}"; done
+grep -H Cpus_allowed_list /proc/"$RPID"/task/*/status   # 每个线程都应为 0-7
+```
+
+`run_all.sh` 会在跑任何 workload 前校验分核拓扑；real 模式还会通过 Redis `INFO server` 校验 `redis-server` 所有线程的 `Cpus_allowed_list`，不匹配直接退出 4，不会等到 mixed 才失败。`taskset -pc <PID>` 只改主线程亲和，必须按上面循环覆盖 `/proc/$RPID/task/*` 的所有 TID（或通过 systemd 在启动前设 CPUAffinity）。
+
 已核实拓扑、需要手工覆盖时用环境变量：
 
 ```bash
@@ -328,6 +343,8 @@ sudo bash /mnt/d/ace-make-tree.sh               # 幂等：已是 600 会 SKIP
 bash /mnt/d/ace-formal.sh a 1                   # 先 1 轮试水，约 3 分钟
 bash /mnt/d/ace-formal.sh a 5                   # 试水通过再跑正式 5 轮，约 13 分钟
 ```
+
+> **2026-12-21 分核布局提醒**：正式 mixed 需 `run_all.sh` 带 `--server-cpus 0-7 --client-cpus 8-15`，且 Redis 服务端所有线程先绑到 `0-7`（见上方 mixed 正式分核布局）。如果 `/mnt/d/ace-formal.sh` 还没把这两个参数透传给 `run_all.sh`，先更新该脚本，或直接按 §7.2 手工命令执行；省略参数会退回旧的单 cpuset 口径，不能作为正式 mixed 数据。
 
 树规模不符时脚本会 HOLD 并打印重建命令；不想手工跑第 2 行，可改成
 `bash /mnt/d/ace-formal.sh a 5 --rebuild-tree` 让它自己重建。
@@ -353,20 +370,23 @@ cd <仓库目录>
 # 不写 --cpuset 时按本机拓扑自动探测 P 核全集（见 §6 绑核）。
 # 若本机 P 核恰好是 0-15，等价于显式 --cpuset 0-15；不同则自动用实测值。
 
+# mixed 分核参数（L2-bare 当前确认值；换机先核对本机拓扑）
+SPLIT=(--server-cpus 0-7 --client-cpus 8-15)
+
 # 基线 A：原生 EEVDF（主结论基准）
 # harness 启动前检查 sched_ext state=disabled 且无 owner，否则退出 3
-./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5
+./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 "${SPLIT[@]}"
 
 # 基线 B：固定单策略（harness 自动启动 scx_rusty 并只停止自己持有的 PID）
 # 不手工 `sudo scx_rusty &`，不 `pkill`；需要 root/加载权限以及 PATH 或 SCX_BIN_DIR 中有 scx_rusty
-sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh   --profile l2-bare --baseline b --mode real --reps 5
+sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh   --profile l2-bare --baseline b --mode real --reps 5 "${SPLIT[@]}"
 
 # 基线 C：openEuler 原生 6.6 EEVDF（仅 L2-stock/6.6 VM 兼容性附录；非 6.6 内核退出 3）
 # 6.6 裸机用 --profile l2-bare；6.6 虚机用 --profile l2-vm
-./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5
+./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 "${SPLIT[@]}"
 
 # 自适应策略（第四条被测对象，需 policy_service 已监听 /run/ace/policy.sock）
-./eval/run_all.sh --profile l2-bare --baseline b --adaptive --mode real --reps 5
+./eval/run_all.sh --profile l2-bare --baseline b --adaptive --mode real --reps 5 "${SPLIT[@]}"
 ```
 
 基线 C 的 6.6 只作兼容性对照，不进主结论；real 模式要求内核为 6.6，否则退出 3。结果目录段为 `c-6.6-eevdf-appendix`，`env-fingerprint.json` 与 `summary.json` 标记 `appendix=true`，不得与 L2-bare 主数据合并；若只能在虚机跑，还须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
@@ -521,6 +541,7 @@ print('values =', m.get('values'))
 | 1 | `env-fingerprint.json` 存在且 `kernel` 非空 | fingerprint | 缺少环境记录，数据无法归因 |
 | 2 | `kernel` = `6.12.119` | fingerprint | 跑错内核，环境不对 |
 | 3 | `cpuset` = 本机 P 核全集，且 `cpuset_matches_detected=true` | fingerprint | 没绑 P 核会被 E 核拉低；照抄 B 机的 0-15 会与本机探测不符 |
+| 3a | 采用分核时 `mixed_placement` 与现场 `server/client/sysbench` 一致 | fingerprint / summary | Redis 服务端未绑到 server 组或跨目录配置漂移，mixed 口径不成立 |
 | 4 | `fixed_vars.applied` = `true` | summary | governor / turbo 没设上，数据不可比 |
 | 5 | `reps_found` = `reps_expected` = 5 | summary | 轮次不全，中位数不可靠 |
 | 6 | `measured` = `true` 且 `status` = `measured` | summary | 数据是占位或未测出 |
@@ -553,6 +574,8 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | `E_DEPENDENCY: missing wrk2` | 依赖 | wrk2 没装到 PATH。重做 §2.1，确认 `cp` 到 `/usr/local/bin/wrk2` |
 | `E_NGINX: 127.0.0.1:80 not reachable` | 服务 | nginx 没起。`sudo systemctl start nginx` |
 | `E_REDIS: 127.0.0.1:6379 not reachable` | 服务 | redis 没起。`sudo systemctl start redis-server` |
+| `E_REDIS_AFFINITY: ... affinity mismatch` | 服务 | mixed 分核模式下 redis-server 有线程亲和不是 `--server-cpus`。按 §6 对 `/proc/$RPID/task/*` 全部 TID 用 `taskset -pc` 绑定后重跑 |
+| `E_PLACEMENT: ...` | 参数 | 分核参数缺一、重叠、越出 `--cpuset` 或共享 SMT 兄弟。按 §6 核对拓扑后修正 |
 | `E_SRCTREE` | 前置 | 编译树不存在。做 §4 |
 | `E_PARSE: cannot find latency percentiles` | 解析 | wrk2 版本不符预期。核对 `wrk2` 二进制 `sha256` 与构建记录，必要时按 §2.1 重编 |
 | `E_PARSE: cannot parse redis-benchmark output` | 解析 | redis 版本不符预期。`redis-benchmark --version` 记录版本后反馈 |
@@ -612,5 +635,6 @@ sha256sum "ace-l2-bare-$(date +%Y%m%d).tar.gz"
 | 2026-12-14 23:30 | 环境与时间证据补全（**不改指标键、不改产物格式、schema_version 仍 0.2**）：① `_emit.py` 的 `started_at` 改为在 runner 启动**之前**取时刻（旧实现写在 payload 字面量里，而 payload 在负载跑完后才构造，记的其实是结束时间），新增 `finished_at` 与 `elapsed_wall_s`；skeleton 占位同步补两键（`null`）。② 指纹新增四组增量字段：`kernel_cmdline`、`tool_versions`（nginx/wrk2/redis-server/redis-benchmark/sysbench/make/cpupower）、`nginx_config`（`worker_processes` + 配置全文 sha256）、`system_state`（irqbalance/tuned/THP）。③ `ace-formal.sh` 前置检查打印三项干扰项当前值，异常时 `WARN` 但**不阻断采集**（停服务属改变测量条件，需团队确认）。④ §9.2 新增字段说明，复现说明附录 A.1 同步 |
 | 2026-12-15 | 评审口径同步：① 版本引用改为 methodology v0.5 / interface v0.6；② `cpu_util_scope` 产出改为 `"system-wide"`（旧值 `"system"` 汇总时归一）；③ `wrk2` 版本记录改为 banner 版本行 + 二进制 `sha256:<前12位>`（不判 `--version` 退出码，取输出里第一条 `wrk` 开头的 banner）；④ `--adaptive` 明确只检查 socket 并聚合已有 `run-*` 每轮摘要（`run-01` / `run-rep-<N>`），不启动 Agent，端到端归 Issue #20 未关闭前不得按已验收；⑤ 删除 §11.1 自检声明（该脚本不随本手册交付），清理不存在的文档引用；⑥ `summarize.py` 每轮摘要扫描由 `run-rep-*` 放宽为 `run-*`（以含 `agent-summary.json` 或 `decisions.jsonl` 的目录为轮次目录，无关目录不计） |
 | 2026-12-18 | #20 P0-1/P0-2：adaptive real 每 workload×rep 自动启停 Agent，落 `run-rep-<N>-<workload>/`，记录 `lifecycle.json`（存活/退出码/validate/摘要门禁），invalid 轮不入均值；基线 C 仅 6.6、目录段加 `-appendix`、fingerprint/summary 标 `appendix=true`；schema/旧布局兼容不变 |
+| 2026-12-21 | 正式 mixed 采用 A2 分核布局：`run_all.sh` 新增 `--server-cpus`/`--client-cpus`（须成对、不相交、无共享 SMT 兄弟、落在 `--cpuset` 内），sysbench/预热/nginx 仍用 `--cpuset`；`run_mixed.py` 给 redis-benchmark 单独 `taskset`，并通过 Redis `INFO server` + `/proc/PID/task/*/status` 校验 redis-server 全线程亲和；`run_all.sh` 在跑任何 workload 前预检（real 含 Redis 亲和），不匹配退出 4；`env-fingerprint.json` / `summary.json` 新增 `mixed_placement`，`compare_results.py` 将其纳入跨目录漂移检查；省略两项参数时保持旧单 cpuset 行为 |
 | 2026-12-18 | Issue #12/#20 口径与基线状态检查：latency 字段 `timeout_rate` → `error_rate = non2xx / requests`，新增 `socket_timeout_count`（解析 wrk2 `Socket errors`）；`run_all.sh` real 模式新增基线 A `sched_ext=disabled` 检查、基线 B 自动启动/校验/仅停止自己 PID 的 `--policy` 调度器；fingerprint 新增 `sched_ext_ops` / `target_policy`；mixed v1 与系统干扰项目标状态写入 methodology |
 | 2026-12-20 | 指纹三处修正（不改指标键）：`scx_version` 支持 `SCX_BIN_DIR` 并新增 `scx_binary`（路径 + sha256）；`tool_versions.wrk2` 解析并哈希真实 ELF（跳过诊断 PATH 包装脚本），支持 `ACE_WRK2_BIN`；`nginx_config` 从运行中 nginx master 的 `-c` 读取实际私有配置（新增 `config_path`），避免误记系统默认配置 |

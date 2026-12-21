@@ -209,17 +209,22 @@ run_all.sh 一次执行会顺序跑 latency、throughput、mixed 三类 workload
 每条命令都跑三类 workload，每类各自 `--reps` 轮，产出三个独立结果目录（三目录布局）；不是"每个 rep 跑完整三段"。正式轮数为 5。
 
 ~~~bash
+# mixed 分核布局（L2-bare 当前确认值：Redis server 0-7 / redis-benchmark 8-15；换机先核对拓扑）
+# Redis 服务端所有线程需先绑到 0-7（见 eval/README.md mixed 正式分核布局；taskset 要对 /proc/$RPID/task/* 全部 TID 执行）
+# run_all.sh 启动前会校验 Redis 全线程亲和，不匹配退出 4
+SPLIT=(--server-cpus 0-7 --client-cpus 8-15)
+
 # A：原生 EEVDF；harness 启动前检查 sched_ext state=disabled 且无 owner，否则退出 3
-./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 --cpuset "$P_CPUSET"
+./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
 
 # B：固定 scx_rusty；harness 自动启动并只停止自己持有的 PID，不接管外部 scheduler
 # 需有加载权限（通常 sudo），且 SCX_BIN_DIR 或 PATH 中有 scx_rusty
 sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh \
-  --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET"
+  --profile l2-bare --baseline b --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
 
 # C：仅在 L2-stock（openEuler 原生 6.6）执行，作兼容性对照；6.6 VM 用 --profile l2-vm
 # 非 6.6 内核 real 模式退出 3；结果目录段 c-6.6-eevdf-appendix，summary/fingerprint 标 appendix=true
-./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET"
+./eval/run_all.sh --profile l2-bare --baseline c --mode real --reps 5 --cpuset "$P_CPUSET" "${SPLIT[@]}"
 ~~~
 
 基线 B 的 scheduler 由 harness 校验 `state=enabled` / `root/ops` 目标策略并在结束时只停止自己的 PID；不要手工 `pkill scx_*`。C 必须在 6.6 环境执行，不得在 6.12 上用 baseline c 伪装 6.6；C 的结果标记 `appendix=true`，不得与 L2-bare 主数据合并。
@@ -229,7 +234,7 @@ sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh \
 ~~~bash
 ACE_POLICY_SOCK=/run/ace/policy.sock \
   ./eval/run_all.sh --profile l2-bare --baseline b --adaptive \
-  --mode real --reps 5 --cpuset "$P_CPUSET"
+  --mode real --reps 5 --cpuset "$P_CPUSET" --server-cpus 0-7 --client-cpus 8-15
 ~~~
 
 run_all.sh --adaptive --mode real 现在按 workload×rep 自动启动/停止 Agent：只传 `--log run-rep-<N>-<workload>/decisions.jsonl`，profile 固定 `config/profiles/l2.yaml`，`AGENT_STEPS = WL_WARMUP + DURATION + 10`。workload 结束时检查 Agent 仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。每轮执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写 `lifecycle.json` 标记该轮 invalid，不得进入均值。trap 异常退出会向自建 Agent 发 SIGTERM。skeleton 模式只检查 socket、不启动 Agent。

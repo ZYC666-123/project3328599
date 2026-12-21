@@ -34,11 +34,173 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 
 def fail(msg, code=4):
     sys.stderr.write("%s\n" % msg)
     return code
+
+
+SYS_CPU = Path("/sys/devices/system/cpu")
+PROC = Path("/proc")
+
+
+def parse_cpu_list(value):
+    """解析 taskset / Cpus_allowed_list 的 CPU 列表，如 "0-7,10-11"。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("empty CPU list")
+    cpus = set()
+    for raw in value.strip().split(","):
+        part = raw.strip()
+        if not part:
+            raise ValueError("empty item in CPU list %r" % value)
+        if "-" in part:
+            lo_s, sep, hi_s = part.partition("-")
+            if not lo_s.isdigit() or not hi_s.isdigit() or "-" in hi_s:
+                raise ValueError("invalid CPU range %r" % part)
+            lo, hi = int(lo_s), int(hi_s)
+            if lo > hi:
+                raise ValueError("invalid CPU range %r" % part)
+            cpus.update(range(lo, hi + 1))
+        else:
+            if not part.isdigit():
+                raise ValueError("invalid CPU %r" % part)
+            cpus.add(int(part))
+    if not cpus:
+        raise ValueError("empty CPU list")
+    return sorted(cpus)
+
+
+def format_cpu_list(cpus):
+    cpus = sorted(set(int(c) for c in cpus))
+    if not cpus:
+        raise ValueError("empty CPU list")
+    spans, start, prev = [], cpus[0], cpus[0]
+    for cpu in cpus[1:]:
+        if cpu == prev + 1:
+            prev = cpu
+            continue
+        spans.append(str(start) if start == prev else "%d-%d" % (start, prev))
+        start = prev = cpu
+    spans.append(str(start) if start == prev else "%d-%d" % (start, prev))
+    return ",".join(spans)
+
+
+def validate_split(cpuset, server_cpus, client_cpus, sysfs_cpu_root=SYS_CPU):
+    """校验 mixed 分核布局：两组非空、不相交、落在 --cpuset 内且不共享 SMT 兄弟。"""
+    base = set(parse_cpu_list(cpuset))
+    server = set(parse_cpu_list(server_cpus))
+    client = set(parse_cpu_list(client_cpus))
+    if not server or not client:
+        raise ValueError("--server-cpus and --client-cpus must both be nonempty")
+    if server & client:
+        raise ValueError("server/client CPU sets overlap: %s"
+                         % format_cpu_list(server & client))
+    if not server <= base:
+        raise ValueError("server CPUs %s not within --cpuset %s"
+                         % (format_cpu_list(server - base), format_cpu_list(base)))
+    if not client <= base:
+        raise ValueError("client CPUs %s not within --cpuset %s"
+                         % (format_cpu_list(client - base), format_cpu_list(base)))
+    root = Path(sysfs_cpu_root)
+    for cpu in sorted(server | client):
+        siblings_path = root / ("cpu%d" % cpu) / "topology" / "thread_siblings_list"
+        try:
+            siblings = set(parse_cpu_list(siblings_path.read_text().strip()))
+        except (OSError, ValueError) as exc:
+            raise ValueError("cannot read SMT topology for CPU %d: %s" % (cpu, exc))
+        if cpu not in siblings:
+            raise ValueError("SMT topology for CPU %d does not list itself: %s"
+                             % (cpu, siblings_path))
+        overlap = (siblings & (client if cpu in server else server))
+        if overlap:
+            raise ValueError("server/client sets share physical core: CPU %d siblings %s"
+                             % (cpu, siblings_path))
+    return {
+        "sysbench_cpus": format_cpu_list(base),
+        "redis_server_cpus": format_cpu_list(server),
+        "redis_client_cpus": format_cpu_list(client),
+    }
+
+
+def redis_info_server(host="127.0.0.1", port=6379, timeout=3):
+    """直接发 RESP INFO server，避免依赖 redis-cli。"""
+    request = b"*2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n"
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.sendall(request)
+        buf = b""
+        while b"\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("empty response to Redis INFO server")
+            buf += chunk
+        header, _, rest = buf.partition(b"\r\n")
+        if header.startswith(b"-"):
+            raise RuntimeError("Redis INFO server error: %s"
+                               % header[1:].decode("utf-8", "replace"))
+        if header.startswith(b"$"):
+            length = int(header[1:])
+            if length < 0:
+                return ""
+            while len(rest) < length + 2:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            return rest[:length].decode("utf-8", "replace")
+        if header.startswith(b"+"):
+            return header[1:].decode("utf-8", "replace")
+        raise RuntimeError("unexpected Redis response header: %r" % header)
+
+
+def parse_redis_server_pid(info_text):
+    match = re.search(r"^process_id:(\d+)\s*$", info_text, re.MULTILINE)
+    if not match:
+        raise ValueError("Redis INFO server has no process_id")
+    return int(match.group(1))
+
+
+def thread_allowed_lists(pid, proc_root=PROC):
+    """读取进程所有线程的 Cpus_allowed_list；检查不到任何线程即失败。"""
+    root = Path(proc_root) / str(pid)
+    if not root.is_dir():
+        raise ValueError("process %s not found under %s" % (pid, proc_root))
+    task_root = root / "task"
+    tasks = sorted(task_root.glob("[0-9]*")) if task_root.is_dir() else [root]
+    allowed = {}
+    for task in tasks:
+        status = (task / "status") if task != root else (root / "status")
+        try:
+            text = status.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise ValueError("cannot read %s: %s" % (status, exc))
+        value = None
+        for line in text.splitlines():
+            if line.startswith("Cpus_allowed_list:"):
+                value = line.split(":", 1)[1].strip()
+                break
+        if not value:
+            raise ValueError("%s has no Cpus_allowed_list" % status)
+        allowed[task.name] = value
+    if not allowed:
+        raise ValueError("no threads found for PID %s" % pid)
+    return allowed
+
+
+def redis_server_affinity(host, port, expected_cpus, proc_root=PROC):
+    info = redis_info_server(host, port)
+    pid = parse_redis_server_pid(info)
+    expected = set(parse_cpu_list(expected_cpus))
+    actual = thread_allowed_lists(pid, proc_root=proc_root)
+    bad = {tid: value for tid, value in actual.items()
+           if set(parse_cpu_list(value)) != expected}
+    if bad:
+        detail = ", ".join("tid=%s allowed=%s" % (tid, value)
+                           for tid, value in sorted(bad.items()))
+        raise ValueError("redis-server pid=%d affinity mismatch: %s; expected %s"
+                         % (pid, detail, expected_cpus))
+    return pid, actual
 
 
 def read_ctxt():
@@ -89,19 +251,65 @@ def main():
     ap.add_argument("--duration", type=int, default=60)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--cpuset", default="")
+    ap.add_argument("--server-cpus", default="",
+                    help="mixed 分核布局: Redis 服务端允许的 CPU 列表")
+    ap.add_argument("--client-cpus", default="",
+                    help="mixed 分核布局: redis-benchmark 允许的 CPU 列表")
+    ap.add_argument("--check-placement", action="store_true",
+                    help="只校验分核布局（可选同时校验 Redis 服务端亲和），不跑负载")
+    ap.add_argument("--verify-redis", action="store_true",
+                    help="与 --check-placement 联用：验证 redis-server 实际亲和")
     ap.add_argument("--redis-host", default="127.0.0.1")
     ap.add_argument("--redis-port", type=int, default=6379)
     args = ap.parse_args()
 
+    placement = None
+    if args.server_cpus or args.client_cpus:
+        if not args.server_cpus or not args.client_cpus:
+            return fail("E_PLACEMENT: --server-cpus and --client-cpus must be provided together", 2)
+        try:
+            placement = validate_split(args.cpuset, args.server_cpus, args.client_cpus)
+        except ValueError as exc:
+            return fail("E_PLACEMENT: %s" % exc, 2)
+
+    if args.check_placement:
+        if placement is None:
+            return fail("E_PLACEMENT: --check-placement requires --server-cpus and --client-cpus", 2)
+        if args.verify_redis:
+            try:
+                pid, actual = redis_server_affinity(
+                    args.redis_host, args.redis_port, placement["redis_server_cpus"])
+            except Exception as exc:
+                return fail("E_REDIS_AFFINITY: %s" % exc, 4)
+            sys.stderr.write("redis-server pid=%d affinity verified: %s\n"
+                             % (pid, ", ".join(sorted(set(actual.values())))))
+        print(json.dumps(placement, ensure_ascii=False, sort_keys=True))
+        return 0
+
     for c in ("sysbench", "redis-benchmark"):
         if not shutil.which(c):
             return fail("E_DEPENDENCY: missing %s; see eval/README-运行说明.md" % c)
+    if (args.cpuset or placement) and not shutil.which("taskset"):
+        return fail("E_DEPENDENCY: missing taskset")
 
     if not check_redis(args.redis_host, args.redis_port):
         return fail("E_REDIS: %s:%d not reachable; start redis-server first"
                     % (args.redis_host, args.redis_port))
 
+    if placement is not None:
+        try:
+            pid, actual = redis_server_affinity(
+                args.redis_host, args.redis_port, placement["redis_server_cpus"])
+        except Exception as exc:
+            return fail("E_REDIS_AFFINITY: %s" % exc, 4)
+        sys.stderr.write("mixed split layout: redis-server pid=%d allowed=%s; "
+                         "redis-benchmark=%s; sysbench/warmup=%s\n"
+                         % (pid, ", ".join(sorted(set(actual.values()))),
+                            placement["redis_client_cpus"], placement["sysbench_cpus"]))
+
     taskset = ["taskset", "-c", args.cpuset] if args.cpuset else []
+    client_taskset = (["taskset", "-c", placement["redis_client_cpus"]]
+                      if placement is not None else taskset)
 
     if args.warmup > 0:
         sys.stderr.write("warmup %ss (discarded) ...\n" % args.warmup)
@@ -117,7 +325,7 @@ def main():
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     rb = subprocess.Popen(
-        taskset + ["redis-benchmark", "-h", args.redis_host, "-p", str(args.redis_port),
+        client_taskset + ["redis-benchmark", "-h", args.redis_host, "-p", str(args.redis_port),
                    "-n", "1000000", "-c", "50", "-t", "set,get", "-q"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )

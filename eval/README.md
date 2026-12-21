@@ -55,9 +55,27 @@ latency 的 wrk2 校准口径：wrk2 在前约 10.04 s（`CALIBRATE_DELAY_MS=100
 | `--reps N` | 每个 workload 的重复轮数；正式矩阵为 5 |
 | `--mode skeleton/real` | skeleton 生成占位数据；real 才执行负载 |
 | `--cpuset LIST` | 现场确认的绑核集合；正式测试必须显式传入 |
+| `--server-cpus LIST` / `--client-cpus LIST` | mixed 正式分核布局：Redis 服务端允许 CPU / redis-benchmark 绑定 CPU；两项必须同时给出，与 `--cpuset` 子集、互不相交、无共享 SMT 兄弟；sysbench/预热/nginx 仍用 `--cpuset`。省略时维持旧单 cpuset 行为 |
 | `--duration SEC` / `--warmup SEC` | 连续型负载 60 s 稳态 + 10 s 预热（仅首轮）；throughput 按批次完成计时，不使用 `--duration` |
 
 脚本不会自动启动 nginx 或 Redis，必须按执行手册预先准备。基线 B 的固定 scheduler 与 adaptive real 模式的 Agent 由 harness 自动启动并只停止自己持有的 PID（需要相应权限/`SCX_BIN_DIR`）；不接管外部 scheduler，不使用 `pkill`。Agent 每个 workload×rep 单独启动，`AGENT_STEPS = WL_WARMUP + DURATION + 10`。
+
+### mixed 正式分核布局（2026-12-21 起采用）
+
+正式 mixed 采用与 A2 诊断一致的分核放置：Redis 服务端 `0-7`、`redis-benchmark` `8-15`，sysbench/预热/nginx 仍为 `--cpuset`（L2-bare 为 `0-15`）。换机必须先按现场拓扑确认两组不相交且无共享 SMT 兄弟，不能直接照抄。
+
+```bash
+# 先让 redis-server 所有线程实际亲和到 server 组（重启后需重做）
+sudo systemctl start redis-server
+RPID="$(systemctl show -p MainPID --value redis-server)"
+for tid in /proc/"$RPID"/task/*; do sudo taskset -pc 0-7 "${tid##*/}"; done
+grep -H Cpus_allowed_list /proc/"$RPID"/task/*/status   # 每个线程都应为 0-7
+
+./eval/run_all.sh --profile l2-bare --baseline a --mode real --reps 5 \
+  --cpuset 0-15 --server-cpus 0-7 --client-cpus 8-15
+```
+
+注意：`taskset -pc <PID>` 只改主线程亲和，不会更新已存在的 Redis 工作线程；必须按上面的循环对 `/proc/$RPID/task/*` 每个 TID 执行，或等价地通过 systemd 启动配置在进程创建前设好亲和。`run_all.sh` 会在跑任何 workload 前校验布局；real 模式同时通过 Redis `INFO server` 的 `process_id` 检查 `redis-server` 所有线程 `Cpus_allowed_list` 与 `--server-cpus` 一致，不匹配以 `E_REDIS_AFFINITY`（退出码 4）中止。配置写入三目录 `env-fingerprint.json` 与 `summary.json` 的 `mixed_placement`，`compare_results.py` 将跨目录漂移判为 `INVALID`。
 
 ## 4. 结果目录（三目录布局）
 
@@ -72,7 +90,7 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 ~~~
 
 - 一次 `run_all.sh` 产出三个目录（latency / throughput / mixed 各一个）。
-- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset、build_tree 等；`appendix` 标记是否仅兼容性附录（baseline=c 为 true）。
+- `env-fingerprint.json`：内核、发行版、CPU 拓扑、BTF、sched_ext、governor、turbo、scx 版本、profile、baseline、cpuset、`mixed_placement`、build_tree 等；`appendix` 标记是否仅兼容性附录（baseline=c 为 true）。
 - `parts/rep-<N>.json`：该轮该 workload 的原始结果；`raw/rep-<N>.json`：merge 后结果。
 - `summary.json`：测量状态、预期/实际轮数、各指标 median / IQR、`metric_labels`、固定变量状态、`appendix` 标记和自适应摘要字段。基线 C 的结果目录段为 `c-6.6-eevdf-appendix`，`appendix=true`，不得与 L2-bare 主数据合并。adaptive 的 invalid 轮次列入 `agent_invalid_rounds`，其 rep 列入 `reps_excluded_invalid` 并从性能均值与 Agent 聚合中排除（`agent_rounds_valid` 只计可并入轮次）。
 - 图表由 `plots/make_plots.py` 生成，不默认落在结果目录。
@@ -83,7 +101,7 @@ results/<YYYYMMDD-HHMMSS>-<profile>-<workload>-<policy-or-adaptive>/
 1. `mode=skeleton` 全部 `measured=false`，仅验证流程，不得进入报告。
 2. `mode=real` 依赖缺失或负载失败时应非零退出，不得手工补值。
 3. 正式五轮须核对 `reps_found == reps_expected == 5`，且结果目录包含 fingerprint、raw、summary。
-4. 同时核对 `status=measured`、`measured=true`、`fixed_vars.applied`，并复核 kernel、distro、cpuset、governor、turbo。
+4. 同时核对 `status=measured`、`measured=true`、`fixed_vars.applied`，并复核 kernel、distro、cpuset、governor、turbo；采用分核时核对 `mixed_placement` 为 `sysbench_cpus=--cpuset`、`redis_server_cpus`/`redis_client_cpus` 与现场一致。
 5. 自适应的 switch_count、degradation_rate、degraded、failed 只从 `agent-summary.json` 读取；缺失时为 null，不得推算。
 6. `run_all.sh --adaptive --mode real` 在每个 workload×rep 前启动 Agent（`--profile config/profiles/l2.yaml --steps "$AGENT_STEPS" --interval 1 --log run-rep-<N>-<workload>/decisions.jsonl --quiet`）；workload 结束时 Agent 必须仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。随后逐轮执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足即写 `lifecycle.json` 标记 invalid，不入均值。skeleton 模式只检查 socket，不启动 Agent。trap 异常退出会向自建 Agent 发 SIGTERM。
 7. 可入报告的自适应轮次须满足 `degraded=false`、`failed=0`、`windows == requested_windows`、`validate decisions` 退出码为 0，且 `lifecycle.json` 的 `round_status=ok`（无 lifecycle 的旧布局仅按摘要校验）；rollbacks 大于 0 时需说明；提前停止或 lifecycle invalid 的轮次不得与完整轮次合并统计。
@@ -135,7 +153,7 @@ python3 eval/compare_results.py results/ \
 ~~~
 
 - 纳入条件：`status=measured`、`measured=true`、`profile=l2-bare`、`reps_expected == reps_found == 5`、`reps_excluded_invalid` 为空、`fixed_vars.applied` 为 true；adaptive 额外要求 `reportable=true`、`degraded=false`、`failed=0`、无 `agent_invalid_rounds` 且 `agent_data_quality != invalid`。
-- 自动排除并列出原因：skeleton/占位、`appendix=true` 或 baseline C、重复的 workload×mode 目录、指纹核验不通过，以及环境漂移（kernel/distro/cpuset/profile/governor/turbo/system_state/nginx_config 等跨目录不一致）。
+- 自动排除并列出原因：skeleton/占位、`appendix=true` 或 baseline C、重复的 workload×mode 目录、指纹核验不通过，以及环境漂移（kernel/distro/cpuset/profile/governor/turbo/system_state/nginx_config/`mixed_placement` 等跨目录不一致）。
 - 汇总每个 workload 全部数值指标的 median / IQR（取 `summarize.py` 的统计值），对比 B、adaptive 相对基线 A 的差值与百分比，并以 **基线 A 的 IQR** 作为噪声底（`beyond_baseline_iqr`）；`direction=context` 的指标只作口径参考，不判定优劣。
 - 输出（`--out` 目录）：`comparison.json`（完整报告）、`comparison.md`（对比表）、`comparison.csv`（逐指标逐模式明细）；不传 `--out` 时默认打印 Markdown，`--json` 打印 JSON。
 - 退出码：`0` = COMPLETE（3 workload × 3 模式共 9 个组合齐全且无一致性错误）；`1` = PARTIAL（有可用组合但矩阵不全）；`2` = INVALID / NO_DATA（一致性错误、重复组合或无可用数据）。

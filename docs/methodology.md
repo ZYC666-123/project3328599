@@ -126,6 +126,10 @@ nproc
 - `ctx_switch_count` 覆盖整个 `T_sb`，无法拆出重叠段，只能作趋势参考；redis-benchmark `-q`
   只提供 p50，不提供 p99；不新增 sysbench `--threads`，不固定 redis 60 s 窗口。
   如需改变这些项，按口径 v2 处理并重跑 A/B/C。
+- 正式 mixed 采用分核布局（2026-12-21 团队决定，沿用 A2 诊断 `ace-mixed-6sy2uu76` 验证过的放置）：
+  在 L2-bare 上 Redis 服务端 `0-7`、redis-benchmark `8-15`，sysbench/预热/nginx 仍为 P 核全集
+  `0-15`；两组必须不相交且无共享 SMT 兄弟，由 harness 校验并写入 `mixed_placement`。
+  该决定只固定 CPU 放置，不改变上述 v1 指标定义与窗口口径。
 
 ### 4.1 连续型负载：60 s 是采样设计，不是有效性前提
 
@@ -213,6 +217,12 @@ V6 裸机联调 23/23 PASS、Windows 匹配归档复核返回 0；其数据属�
 - **系统干扰项与实际落核**：正式采集仍按 §5 第 8 条；V6 及下一轮诊断中服务端、压测端、Agent、
   observer 的实际绑核及 `irqbalance` / `tuned` / THP 状态必须在下一轮诊断与正式演练中
   重新确认，并写入 `env-fingerprint.json` 与采集日志。
+- **mixed 正式分核决定（2026-12-21）**：A2 分核诊断包 `ace-mixed-6sy2uu76` 通过审计
+  （`DIAGNOSTIC_ONLY`、`formal=false`、errors=0；A 141 窗口全 disabled，B 140 窗口全
+  enabled/rusty；无 watchdog/stall；Redis server `0-7`、client `8-15`；恢复读回通过），
+  现有证据已足以确定正式放置，不再追加诊断轮。正式 `run_all.sh` 通过
+  `--server-cpus`/`--client-cpus` 在三种模式下统一采用该布局，并在 real 模式启动前
+  校验 redis-server 实际亲和；诊断单轮读数只证明放置可行，不作为性能提升结论。
 - **冻结边界**：上述 Redis/HTTP/干扰项问题未闭环前，不把 V6 诊断或单次读数写入主结论；
   `config/profiles/l2.yaml` 的规则/阈值保持冻结，正式 45 样本与 B 的验收审计仍按 §8 执行。
 
