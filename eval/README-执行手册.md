@@ -391,7 +391,7 @@ sudo env SCX_BIN_DIR="${SCX_BIN_DIR:-}" ./eval/run_all.sh   --profile l2-bare --
 
 基线 C 的 6.6 只作兼容性对照，不进主结论；real 模式要求内核为 6.6，否则退出 3。结果目录段为 `c-6.6-eevdf-appendix`，`env-fingerprint.json` 与 `summary.json` 标记 `appendix=true`，不得与 L2-bare 主数据合并；若只能在虚机跑，还须标注「VM 兼容对照」，不得与 L2-bare 绝对值直接比较。`--adaptive` 是独立开关，不是第四条 `--baseline` 档位。
 
-`--adaptive` 行为：real 模式下 harness 在每个 workload×rep 前启动 `python3 -m agent.cli run --profile config/profiles/l2.yaml --steps "$AGENT_STEPS" --interval 1 --log "$OUT/run-rep-<N>-<workload>/decisions.jsonl" --quiet`（只传 `--log`，`AGENT_STEPS = WL_WARMUP + DURATION + 10`）。workload 运行结束时检查 Agent 仍存活，随后 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。再执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写入 `lifecycle.json` 标记该轮 invalid，不得进入均值。trap 异常退出会向自建 Agent 发 SIGTERM，不留进程。skeleton 模式只检查 socket，不启动 Agent。
+`--adaptive` 行为：real 模式下 harness 在每个 workload×rep 前启动 `python3 -m agent.cli run --profile config/profiles/l2.yaml --interval 1 --log "$OUT/run-rep-<N>-<workload>/decisions.jsonl" --quiet`（只传 `--log`，不传 `--steps`）。workload 运行结束时检查 Agent 仍存活，随后 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。再执行 `validate decisions` 并由 `eval/adaptive_lifecycle.py` 检查摘要：`data_quality.requested_windows == null`（计划停止）、`observed_windows`/`usable_windows` 为正且相对实际 `windows` 覆盖率不低于 0.80、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写入 `lifecycle.json` 标记该轮 invalid，不得进入均值。异常早退（存活检查失败、非零退出码）、validate 失败或观测缺失仍判 invalid。trap 异常退出会向自建 Agent 发 SIGTERM，不留进程。skeleton 模式只检查 socket，不启动 Agent。
 
 单档预计耗时：latency 与 mixed 各 `10s 预热 + 60s 稳态`，throughput 每轮约 3 s（含首轮预热，随源码树规模变化），5 轮合计约 12 分钟；四档合计约 50 分钟。
 

@@ -309,6 +309,12 @@ results/<date>-<profile>-<workload>-<policy-or-adaptive>/
   同目录 `agent-summary.json`；不要让多轮共用一个摘要路径。
 - harness 用 `SIGTERM` 停止 Agent。Agent 处理完当前窗口后退出并照常写摘要，退出码为 `0`；
   `SIGINT`（如终端 Ctrl-C）退出码为 `130`，C 侧脚本必须显式区分，不能把 `130` 当崩溃。
-- 提前停止的一轮即使 `reportable=true` 也不是完整样本：`windows < requested_windows`
-  时只能在报告中单列或作废，不得与跑满 `--steps N` 的轮次合并均值。
+- harness 计划停止的轮次启动 Agent 时不传 `--steps`，workload 结束后以 `SIGTERM`
+  停止，摘要 `data_quality.requested_windows=null`，覆盖率按实际窗口数计算并须满足
+  `observed_windows` / `usable_windows` 覆盖率 >= 0.80、`reportable=true`、`failed=0`、
+  `degraded=false` 且 `lifecycle.json` 为 `round_status=ok`；异常早退、非零退出码、
+  validate 失败或观测缺失仍判 invalid。
+- 仅显式传 `--steps N` 时，提前停止的一轮即使 `reportable=true` 也不是完整样本：
+  `windows < requested_windows` 时只能在报告中单列或作废，不得与跑满 `--steps N`
+  的轮次合并均值。
 - 停止后仍要跑 `validate decisions`；已完成的窗口记录有效，无需截断日志。

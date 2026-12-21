@@ -237,9 +237,9 @@ ACE_POLICY_SOCK=/run/ace/policy.sock \
   --mode real --reps 5 --cpuset "$P_CPUSET" --server-cpus 0-7 --client-cpus 8-15
 ~~~
 
-run_all.sh --adaptive --mode real 现在按 workload×rep 自动启动/停止 Agent：只传 `--log run-rep-<N>-<workload>/decisions.jsonl`，profile 固定 `config/profiles/l2.yaml`，`AGENT_STEPS = WL_WARMUP + DURATION + 10`。workload 结束时检查 Agent 仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。每轮执行 `validate decisions` 并检查摘要 `windows == data_quality.requested_windows`、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写 `lifecycle.json` 标记该轮 invalid，不得进入均值。trap 异常退出会向自建 Agent 发 SIGTERM。skeleton 模式只检查 socket、不启动 Agent。
+run_all.sh --adaptive --mode real 现在按 workload×rep 自动启动/停止 Agent：只传 `--log run-rep-<N>-<workload>/decisions.jsonl`，profile 固定 `config/profiles/l2.yaml`，不传 `--steps`，workload 结束后以 SIGTERM 计划停止。workload 结束时检查 Agent 仍存活，再 `kill -TERM` + `wait`：退出码 0=正常、130=interrupted、其他=failed（保留 `agent.stderr.log`）。每轮执行 `validate decisions` 并由 `eval/adaptive_lifecycle.py` 检查摘要：`data_quality.requested_windows == null`（计划停止）、`observed_windows`/`usable_windows` 为正且相对实际 `windows` 覆盖率不低于 0.80、`reportable == true`、`failed == 0`、`degraded == false`；任一项不满足写 `lifecycle.json` 标记该轮 invalid，不得进入均值。异常早退（存活检查失败、非零退出码）、validate 失败或观测缺失仍判 invalid。trap 异常退出会向自建 Agent 发 SIGTERM。skeleton 模式只检查 socket、不启动 Agent。
 
-汇总仍兼容旧布局（结果目录根部、`run-01/`、`run-rep-<N>/`）；若缺失摘要，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；提前停止（windows < requested）或 lifecycle invalid 的轮次不是完整样本，不得与完整轮次合并统计；汇总会把 invalid 轮对应 rep 记入 `reps_excluded_invalid`，从性能均值与 Agent 聚合中排除。单独 70 窗口 D7 smoke 不等于完整性能矩阵。
+汇总仍兼容旧布局（结果目录根部、`run-01/`、`run-rep-<N>/`）；若缺失摘要，switch_count、degraded、failed 为 null 且 reportable/agent_reportable=false，不能声称自适应指标已验收；decisions.jsonl 未校验时 reportable 同样为 false（reportable_unverified=true）；仅显式 `--steps` 提前停止（windows < requested）或 lifecycle invalid 的轮次不是完整样本，不得与完整轮次合并统计；汇总会把 invalid 轮对应 rep 记入 `reps_excluded_invalid`，从性能均值与 Agent 聚合中排除。单独 70 窗口 D7 smoke 不等于完整性能矩阵。
 
 ## 7. L3 跨发行版附录（仅 1 workload × 1 次）
 

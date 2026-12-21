@@ -75,6 +75,43 @@ class TestRunLifecycle(unittest.TestCase):
         self.assertLess(data["windows"], data["data_quality"]["requested_windows"])
         self.assertFalse(data["data_quality"]["reportable"])
 
+    def test_planned_stop_without_steps_reports_actual_coverage(self) -> None:
+        observer = SignalObserver(signal.SIGTERM)
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "decisions.jsonl"
+            summary = Path(tmp) / "agent-summary.json"
+            with mock.patch(
+                "agent.cli.observer_from_profile", return_value=observer
+            ):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    code = main(
+                        [
+                            "run",
+                            "--profile",
+                            str(PROFILE),
+                            "--backend",
+                            "mock",
+                            "--interval",
+                            "0",
+                            "--log",
+                            str(log),
+                            "--summary-json",
+                            str(summary),
+                            "--quiet",
+                        ]
+                    )
+            data = json.loads(summary.read_text(encoding="utf-8"))
+
+        self.assertEqual(code, 0)
+        dq = data["data_quality"]
+        self.assertIsNone(dq["requested_windows"])
+        self.assertEqual(data["windows"], dq["attempted_windows"])
+        self.assertGreaterEqual(data["windows"], 1)
+        self.assertEqual(dq["observed_windows"], data["windows"])
+        self.assertEqual(dq["usable_windows"], data["windows"])
+        self.assertEqual(dq["coverage_ratio"], 1.0)
+        self.assertTrue(dq["reportable"])
+
     def test_sigint_stops_and_writes_summary(self) -> None:
         code, data, stderr = self._run_with_signal(signal.SIGINT)
 

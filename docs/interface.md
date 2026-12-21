@@ -277,7 +277,8 @@ python3 -m agent.cli validate decisions results/decisions.jsonl
 
 ### 6.2 自适应运行摘要（C 用）
 
-C 侧启动 Agent 时固定同时传 `--log` 和 `--summary-json`，进程退出后先读摘要，
+手动固定窗口运行（显式 `--steps`）示例；harness 每轮不传 `--steps`，由 workload 结束后的
+`SIGTERM` 计划停止，此时摘要 `requested_windows` 为 `null`。进程退出后先读摘要，
 再校验决策日志：
 
 ```bash
@@ -388,8 +389,13 @@ results/run-rep-<N>-<workload>/agent-summary.json
 ```
 
 `run-01/` 仍是兼容的旧布局（汇总侧按 `run-*` 扫描）；每个 workload×rep 独立启停
-Agent，目录内另有 `lifecycle.json` 记录 Agent 在 workload 结束时是否存活、退出码
-（0/130/其他）、`validate decisions` 退出码和摘要门禁检查。任一项不满足即该轮
+Agent，harness 启动 Agent 时不传 `--steps`，workload 结束后以 `SIGTERM` 计划停止。
+目录内另有 `lifecycle.json` 记录 Agent 在 workload 结束时是否存活、退出码
+（0/130/其他）、`validate decisions` 退出码和摘要门禁检查：计划停止要求
+`data_quality.requested_windows == null`，覆盖率以实际 `windows` 为分母，
+`observed_windows` / `usable_windows` 为正且覆盖率不低于 0.80，且
+`reportable=true`、`failed=0`、`degraded=false`。异常早退（存活检查失败、非零退出码）、
+validate 失败、观测缺失或摘要仍带 `--steps` 预算（`requested_windows != null`）均判
 invalid，不得进入均值。
 
 `--summary-json` 可省略：只要传了 `--log`，Agent 就默认写
@@ -400,10 +406,13 @@ invalid，不得进入均值。
 
 - 收到 `SIGTERM` / `SIGINT` 后不立即杀进程，而是等当前 1 s 窗口处理完，
   在下一个窗口边界退出，并照常写摘要与决策日志；
-- 摘要不记录停止信号；用 `windows < requested_windows`（或
-  `data_quality.requested_windows` > 实际 `windows`）识别提前停止；
-- 提前停止的一轮**不是完整样本**：即使 `reportable=true`，也不得与完整
-  `--steps N` 的轮次合并统计，需在报告中单列；
+- 摘要不记录停止信号；harness 计划停止的轮次 `requested_windows` 为 `null`，覆盖率按
+  实际尝试窗口数 `attempted_windows` 计算。仅显式传 `--steps N` 时，用
+  `windows < requested_windows`（或 `data_quality.requested_windows` > 实际
+  `windows`）识别提前停止；
+- 显式 `--steps N` 提前停止的一轮**不是完整样本**：即使 `reportable=true`，也不得与
+  跑满 `--steps N` 的轮次合并统计，需在报告中单列；harness 计划停止（无
+  `--steps`，摘要 `requested_windows=null`）按实际窗口覆盖率与 lifecycle 门禁验收；
 - 退出码：`SIGTERM` 优雅停止返回 `0`；`SIGINT` 返回 `130`；正常跑完或
   `request_stop()` 返回 `0`。harness `wait` 时对 `130` 要单独处理，不能当作崩溃；
 - 信号到达前已经完成的窗口仍然有效，决策日志不需要截断。
