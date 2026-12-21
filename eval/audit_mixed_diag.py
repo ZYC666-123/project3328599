@@ -13,6 +13,7 @@ import re
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 ALL = "0-15"
 CLIENT = "0-9,12-15"
@@ -343,9 +344,9 @@ def _audit_completed_trial(bundle, label, pids, errors, warnings):
 
 def audit_package(path, code_dir=None):
     errors, warnings = [], []
-    report = dict(package=str(path), formal=False, diagnostic_status=None,
-                  completed=[], verdict="INVALID", errors=errors, warnings=warnings,
-                  labels={}, info={})
+    report: dict[str, Any] = dict(package=str(path), formal=False, diagnostic_status=None,
+                                  completed=[], verdict="INVALID", errors=errors, warnings=warnings,
+                                  labels={}, info={})
     try:
         bundle = Bundle(path)
     except Exception as exc:

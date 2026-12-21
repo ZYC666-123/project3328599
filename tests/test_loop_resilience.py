@@ -7,11 +7,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import cast
 
 from agent.backend import BackendError, MockBackend
 from agent.decisions import DecisionLog, read_decisions
 from agent.loop import AgentLoop
-from agent.models import ApplyResult, ErrorCode, Observation, Status
+from agent.models import ApplyResult, ErrorCode, Observation, PolicyInfo, Status
 from agent.observer import JsonlObserver
 from agent.router import LoadClass, Router, RouterConfig
 from agent.validation import validate_decision_dict
@@ -59,7 +60,7 @@ class FallbackBackend:
     def unload(self) -> None:
         pass
 
-    def list_policies(self):
+    def list_policies(self) -> list[PolicyInfo]:
         return []
 
 
@@ -265,7 +266,7 @@ class TestLoopResilience(unittest.TestCase):
                     [Observation(ts=1_700_000_001_000, util=0.9, nr_running=6.0)]
                 ),
                 router=Router(RouterConfig(confirm_windows=1, min_dwell_ms=0)),
-                log=FailingLog(),
+                log=cast(DecisionLog, FailingLog()),
                 interval_ms=0,
                 echo=False,
             )

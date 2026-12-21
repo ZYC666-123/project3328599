@@ -9,8 +9,8 @@ from pathlib import Path
 
 from agent.decisions import DecisionLog, read_decisions
 from agent.loop import AgentLoop
-from agent.models import ApplyResult, Observation, Status
-from agent.router import Decision, LoadClass
+from agent.models import ApplyResult, Observation, Status, PolicyInfo
+from agent.router import Decision, LoadClass, Router
 
 
 class SequenceObserver:
@@ -37,11 +37,18 @@ class SequenceBackend:
         self.applies.append(policy)
         return ApplyResult.success(policy, 0)
 
+    def unload(self) -> None:
+        pass
 
-class RecordingRouter:
+    def list_policies(self) -> list[PolicyInfo]:
+        return []
+
+
+class RecordingRouter(Router):
     current = LoadClass.LATENCY
 
     def __init__(self) -> None:
+        super().__init__(current=LoadClass.LATENCY)
         self.seen_ts: list[int] = []
 
     def decide(self, observation: Observation) -> Decision:
@@ -56,7 +63,7 @@ class RecordingRouter:
             dwell_ms=0,
         )
 
-    def rollback(self) -> None:
+    def rollback(self, ts: int | None = None) -> None:
         pass
 
     def reset(self) -> None:

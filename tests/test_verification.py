@@ -4,18 +4,19 @@
 from __future__ import annotations
 
 import unittest
+from typing import Any
 
 from agent.models import Observation
 from agent.router import LoadClass
-from agent.verification import VerificationConfig, Verifier
+from agent.verification import VerificationConfig, VerificationResult, Verifier
 
 
 def obs(ts: int, *, util: float = 0.5, p99: float = 1000.0) -> Observation:
     return Observation(ts=ts, util=util, runq_p99_us=p99)
 
 
-def verifier(**overrides) -> Verifier:
-    config = {
+def verifier(**overrides: Any) -> Verifier:
+    config: dict[str, Any] = {
         "enabled": True,
         "warmup_windows": 1,
         "sample_windows": 3,
@@ -78,6 +79,7 @@ class TestVerification(unittest.TestCase):
         )
         assert pending is not None
         v.observe(pending, obs(1000, p99=3000))
+        result: VerificationResult | None = None
         for index in range(3):
             result = v.observe(pending, obs(2000 + index, p99=2850))
         self.assertIsNotNone(result)
@@ -103,6 +105,7 @@ class TestVerification(unittest.TestCase):
         )
         assert pending is not None
         v.observe(pending, obs(1000, p99=4000))
+        result: VerificationResult | None = None
         for index in range(3):
             result = v.observe(pending, obs(2000 + index, p99=5000))
         self.assertIsNotNone(result)

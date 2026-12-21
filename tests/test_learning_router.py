@@ -6,11 +6,12 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from agent.decisions import DecisionLog, read_decisions
 from agent.learning import ContextualBandit, LearningConfig
 from agent.loop import AgentLoop
-from agent.models import ApplyResult, Observation, Status
+from agent.models import ApplyResult, Observation, PolicyInfo, Status
 from agent.router import LoadClass, Router, RouterConfig
 from agent.verification import VerificationConfig
 
@@ -19,8 +20,8 @@ def obs(ts: int, *, util: float = 0.4, p99: float = 3000.0, nr: float = 2.0) -> 
     return Observation(ts=ts, util=util, runq_p99_us=p99, nr_running=nr)
 
 
-def learning_config(**overrides) -> LearningConfig:
-    values = {
+def learning_config(**overrides: Any) -> LearningConfig:
+    values: dict[str, Any] = {
         "enabled": True,
         "exploration": 0.5,
         "candidates": {"latency": ("scx_lavd", "scx_rusty")},
@@ -142,6 +143,7 @@ class TestRouterLearningIntegration(unittest.TestCase):
         )
         decision = router.decide(obs(1000))
         self.assertIsNotNone(decision)
+        assert decision is not None
         self.assertEqual(decision.policy, "scx_lavd")
         self.assertEqual(decision.policy_source, "learning")
         self.assertTrue(decision.learning_context.startswith("latency/"))
@@ -172,6 +174,12 @@ class SamePolicyBackend:
         self.applies.append(policy)
         return ApplyResult.success(policy, 0)
 
+    def unload(self) -> None:
+        pass
+
+    def list_policies(self) -> list[PolicyInfo]:
+        return []
+
 
 class VerificationBackend:
     def __init__(self) -> None:
@@ -185,6 +193,12 @@ class VerificationBackend:
         self.applies.append(policy)
         self.ops = policy
         return ApplyResult.success(policy, 0)
+
+    def unload(self) -> None:
+        pass
+
+    def list_policies(self) -> list[PolicyInfo]:
+        return []
 
 
 class TestLoopLearningIntegration(unittest.TestCase):

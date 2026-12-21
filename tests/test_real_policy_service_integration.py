@@ -107,6 +107,7 @@ class TestRealPolicyServiceContract(unittest.TestCase):
 
             unknown = backend.apply("scx_nope", {})
             self.assertFalse(unknown.ok)
+            assert unknown.error is not None
             self.assertEqual(unknown.error["code"], ErrorCode.PARAM.value)
 
             status = backend.status()

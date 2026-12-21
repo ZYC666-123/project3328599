@@ -47,6 +47,7 @@ class TestDecisionRules(unittest.TestCase):
         self.assertIsNone(self.router.decide(obs(1000, util=0.05, nr=1, p99=300)))
         decision = self.router.decide(obs(2000, util=0.05, nr=1, p99=300))
         self.assertIsNotNone(decision)
+        assert decision is not None
         self.assertEqual(decision.from_class, LoadClass.MIXED)
         self.assertEqual(decision.load_class, LoadClass.IDLE)
         self.assertEqual(decision.policy, "scx_simple")
@@ -64,17 +65,20 @@ class TestDecisionRules(unittest.TestCase):
         self.router.decide(obs(1000, util=0.05, nr=1, p99=300))
         first = self.router.decide(obs(2000, util=0.05, nr=1, p99=300))
         self.assertIsNotNone(first)
+        assert first is not None
         latency = lambda ts: obs(ts, util=0.4, nr=2, p99=4000)  # noqa: E731
         self.assertIsNone(self.router.decide(latency(3000)))  # dwell 1 s
         self.assertIsNone(self.router.decide(latency(4000)))  # dwell 2 s < 2.5 s
         switched = self.router.decide(latency(5000))  # dwell 3 s
         self.assertIsNotNone(switched)
+        assert switched is not None
         self.assertEqual(switched.policy, "scx_lavd")
 
     def test_rollback_requires_fresh_confirmation(self) -> None:
         self.router.decide(obs(1000, util=0.4, nr=2, p99=4000))
         decision = self.router.decide(obs(2000, util=0.4, nr=2, p99=4000))
         self.assertIsNotNone(decision)
+        assert decision is not None
         self.router.rollback()
         self.assertEqual(self.router.current, LoadClass.MIXED)
         retry = obs(3000, util=0.4, nr=2, p99=4000)
@@ -85,6 +89,7 @@ class TestDecisionRules(unittest.TestCase):
         self.router.decide(obs(1000, util=0.95, nr=8, p99=900))
         decision = self.router.decide(obs(2000, util=0.95, nr=8, p99=900))
         self.assertIsNotNone(decision)
+        assert decision is not None
         self.assertGreaterEqual(decision.confidence, 0.0)
         self.assertLessEqual(decision.confidence, 1.0)
 
@@ -96,10 +101,13 @@ class TestDecisionRules(unittest.TestCase):
         self.assertIsNone(self.router.decide(obs(2000, util=0.95, nr=8, p99=900)))
         decision = self.router.decide(obs(3000, util=0.95, nr=8, p99=900))
         self.assertIsNotNone(decision)
+        assert decision is not None
+
 
     def test_reload_keeps_current_class_and_new_mapping(self) -> None:
         self.router.decide(obs(1000, util=0.05, nr=1, p99=300))
         first = self.router.decide(obs(2000, util=0.05, nr=1, p99=300))
+        assert first is not None
         self.assertEqual(first.load_class, LoadClass.IDLE)
 
         self.router.reload_config(
@@ -110,6 +118,7 @@ class TestDecisionRules(unittest.TestCase):
         self.assertIsNone(self.router.decide(latency(2500)))
         decision = self.router.decide(latency(3000))
         self.assertIsNotNone(decision)
+        assert decision is not None
         self.assertEqual(decision.policy, "scx_ace")
 
 

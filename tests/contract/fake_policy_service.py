@@ -19,7 +19,7 @@ from agent.backend import MockBackend
 
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
-    backend = None  # type: ignore[assignment]
+    backend: MockBackend
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         pass

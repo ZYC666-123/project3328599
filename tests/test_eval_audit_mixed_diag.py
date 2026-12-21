@@ -5,14 +5,17 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_module(name, path):
+def load_module(name: str, path: Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load module: {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -21,7 +24,7 @@ def load_module(name, path):
 audit = load_module("ace_eval_audit_mixed_diag", ROOT / "eval" / "audit_mixed_diag.py")
 
 
-def fingerprint(scripts=None):
+def fingerprint(scripts: dict[str, str] | None = None) -> dict[str, Any]:
     return {
         "boot": "boot-1234",
         "source_base": "9b9cf5fde78c39b78ed1694b2ca75fc7e09e8b08",
@@ -36,12 +39,14 @@ def fingerprint(scripts=None):
     }
 
 
-def jsonl(rows):
+def jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(row) + "\n" for row in rows)
 
 
-def base_files(fp):
-    files = {"series.json": {"formal": False, "status": "DIAGNOSTIC_ONLY", "completed": ["A", "B"]}}
+def base_files(fp: dict[str, Any]) -> dict[str, Any]:
+    files: dict[str, Any] = {
+        "series.json": {"formal": False, "status": "DIAGNOSTIC_ONLY", "completed": ["A", "B"]}
+    }
     for label, is_b in (("A", False), ("B", True)):
         prefix = label + "/"
         server_pid = 100 if label == "A" else 101
@@ -82,22 +87,22 @@ def base_files(fp):
     return files
 
 
-def write_bundle(root, files, zipped=False):
-    root = Path(root)
+def write_bundle(root: str | Path, files: dict[str, Any], zipped: bool = False) -> Path:
+    root_path = Path(root)
     for name, content in files.items():
-        path = root / name
+        path = root_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(content, (dict, list)):
             path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
         else:
-            path.write_text(content, encoding="utf-8")
+            path.write_text(str(content), encoding="utf-8")
     if not zipped:
-        return root
-    zpath = root.with_suffix(".zip")
+        return root_path
+    zpath = root_path.with_suffix(".zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(root.rglob("*")):
+        for path in sorted(root_path.rglob("*")):
             if path.is_file():
-                zf.write(path, path.relative_to(root).as_posix())
+                zf.write(path, path.relative_to(root_path).as_posix())
     return zpath
 
 

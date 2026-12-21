@@ -14,13 +14,21 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from agent.backend import BackendError, HttpBackend, MockBackend
-from agent.models import ErrorCode
+from agent.backend import BackendError, HttpBackend, MockBackend, SchedulerBackend
+from agent.models import ApplyResult, ErrorCode
 from tests.contract.fake_policy_service import FakePolicyService
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL_SERVER = ROOT / "kernel" / "policy_service" / "server.py"
+
+if TYPE_CHECKING:
+    class _ContractBase(unittest.TestCase):
+        pass
+else:
+    class _ContractBase:
+        pass
 
 
 class PolicyServiceProcess:
@@ -78,25 +86,23 @@ class PolicyServiceProcess:
         return False
 
 
-def assert_switching_blocks_apply(test: unittest.TestCase, backend) -> None:
-    outcome: dict = {}
+def assert_switching_blocks_apply(test: unittest.TestCase, backend: SchedulerBackend) -> None:
+    outcome: dict[str, ApplyResult] = {}
     worker = threading.Thread(
         target=lambda: outcome.update(result=backend.apply("scx_rusty", {}))
     )
     worker.start()
 
-    status = None
+    status = backend.status()
     deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        status = backend.status()
-        if status.switching:
-            break
+    while not status.switching and time.monotonic() < deadline:
         time.sleep(0.01)
+        status = backend.status()
 
-    test.assertIsNotNone(status)
     test.assertTrue(status.switching, f"expected enabling, got {status.state}")
     busy = backend.apply("scx_lavd", {})
     test.assertFalse(busy.ok)
+    assert busy.error is not None
     test.assertEqual(busy.error["code"], ErrorCode.BUSY.value)
 
     worker.join(timeout=5)
@@ -109,7 +115,9 @@ def assert_switching_blocks_apply(test: unittest.TestCase, backend) -> None:
     test.assertEqual(final.ops, "scx_rusty")
 
 
-class BackendContract:
+class BackendContract(_ContractBase):
+    backend: SchedulerBackend
+
     def setUp(self) -> None:
         self.backend = self.make_backend()
         try:
@@ -117,7 +125,7 @@ class BackendContract:
         except BackendError:
             pass
 
-    def make_backend(self):
+    def make_backend(self) -> SchedulerBackend:
         raise NotImplementedError
 
     def test_list_policies_shape(self) -> None:
@@ -149,6 +157,7 @@ class BackendContract:
     def test_apply_unknown_policy(self) -> None:
         result = self.backend.apply("scx_nope", {})
         self.assertFalse(result.ok)
+        assert result.error is not None
         self.assertEqual(result.error["code"], ErrorCode.PARAM.value)
 
     def test_status_reflects_state(self) -> None:
@@ -175,6 +184,7 @@ class TestMockBackend(BackendContract, unittest.TestCase):
         backend = MockBackend(supported=False)
         result = backend.apply("scx_simple", {})
         self.assertFalse(result.ok)
+        assert result.error is not None
         self.assertEqual(result.error["code"], ErrorCode.NOT_SUPPORTED.value)
 
     def test_watchdog_fallback_is_observable_and_cleared_by_apply(self) -> None:
@@ -296,6 +306,7 @@ class TestRealPolicyServiceErrors(unittest.TestCase):
             backend = HttpBackend(f"unix://{service.path}", timeout=3.0)
             result = backend.apply("scx_simple", {})
             self.assertFalse(result.ok)
+            assert result.error is not None
             self.assertEqual(result.error["code"], ErrorCode.NOT_SUPPORTED.value)
 
     def test_failed_apply_rolls_back_to_previous_policy(self) -> None:
@@ -306,6 +317,7 @@ class TestRealPolicyServiceErrors(unittest.TestCase):
             self.assertTrue(backend.apply("scx_rusty", {}).ok)
             failed = backend.apply("scx_lavd", {})
             self.assertFalse(failed.ok)
+            assert failed.error is not None
             self.assertEqual(failed.error["code"], ErrorCode.LOAD_FAIL.value)
             status = backend.status()
             self.assertEqual(status.state, "enabled")
