@@ -39,6 +39,11 @@ def make_fingerprint(mode="a", **overrides):
         "system_state": {"sched_ext_state": "disabled"},
         "tool_versions": {"nginx": "1.24"},
         "nginx_config": {"worker_processes": "1"},
+        "mixed_placement": {
+            "sysbench_cpus": "0-15",
+            "redis_server_cpus": "0-7",
+            "redis_client_cpus": "8-15",
+        },
     }
     data.update(overrides)
     return data
@@ -218,6 +223,23 @@ class CompareResultsTests(unittest.TestCase):
             self.assertEqual(report["verdict"], "INVALID")
             self.assertTrue(any("cpuset differs" in e for e in report["errors"]), report)
             self.assertFalse(any("kernel_cmdline differs" in e for e in report["errors"]))
+
+    def test_mixed_placement_drift_invalidates(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "results"
+            root.mkdir()
+            write_complete_matrix(root)
+            target = root / "20261220-000000-l2-bare-mixed-b-scx_rusty"
+            fp = make_fingerprint("b", mixed_placement={
+                "sysbench_cpus": "0-15",
+                "redis_server_cpus": "0-15",
+                "redis_client_cpus": "0-15",
+            })
+            (target / "env-fingerprint.json").write_text(json.dumps(fp), encoding="utf-8")
+            report = compare.build_report([str(root)])
+            self.assertEqual(report["verdict"], "INVALID")
+            self.assertTrue(any("mixed_placement differs" in e
+                                for e in report["errors"]), report)
 
     def test_governor_not_performance_invalidates(self):
         with tempfile.TemporaryDirectory() as td:

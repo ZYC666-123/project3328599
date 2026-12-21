@@ -42,8 +42,18 @@ def write_result(out_path, payload):
         fh.write("\n")
 
 
-def skeleton_payload(args, command_hint):
+def placement_extra(args):
+    if not getattr(args, "server_cpus", "") and not getattr(args, "client_cpus", ""):
+        return None
     return {
+        "sysbench_cpus": args.cpuset,
+        "redis_server_cpus": args.server_cpus,
+        "redis_client_cpus": args.client_cpus,
+    }
+
+
+def skeleton_payload(args, command_hint):
+    payload = {
         "schema_version": "0.2",
         "workload": args.workload,
         "rep": args.rep,
@@ -64,6 +74,10 @@ def skeleton_payload(args, command_hint):
         "command": command_hint,
         "note": "skeleton placeholder; not a measurement; must not appear in the report",
     }
+    extra = placement_extra(args)
+    if extra is not None:
+        payload["mixed_placement"] = extra
+    return payload
 
 
 def real_payload(args, command_hint, metrics, extra=None, t0=None, t1=None):
@@ -127,6 +141,8 @@ def main():
     ap.add_argument("--duration", type=int, default=60)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--cpuset", default="")
+    ap.add_argument("--server-cpus", default="")
+    ap.add_argument("--client-cpus", default="")
     args = ap.parse_args()
 
     # 各负载的真实实现委托给同目录的 run_<workload>.py，便于单测与复用。
@@ -151,6 +167,9 @@ def main():
            "--duration", str(args.duration),
            "--warmup", str(args.warmup),
            "--cpuset", args.cpuset]
+    if args.server_cpus or args.client_cpus:
+        cmd += ["--server-cpus", args.server_cpus,
+                "--client-cpus", args.client_cpus]
     # 计时点必须夹住 run()，不能放到 payload 构造处：后者在负载跑完之后，
     # 记下来的是结束时间。
     t0 = time.time()
@@ -185,7 +204,10 @@ def main():
                args.workload))
         return 6
 
-    payload = real_payload(args, " ".join(cmd), metrics, t0=t0, t1=t1)
+    extra = placement_extra(args)
+    payload = real_payload(args, " ".join(cmd), metrics,
+                           extra={"mixed_placement": extra} if extra is not None else None,
+                           t0=t0, t1=t1)
     write_result(args.out, payload)
     sys.stdout.write("  %-10s rep %s -> %s (measured)\n"
                      % (args.workload, args.rep, args.out))

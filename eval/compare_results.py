@@ -29,7 +29,7 @@ DIRECTIONS = {
 }
 ENV_FIELDS = ("kernel", "distro", "cpuset", "profile", "cpu_count_logical",
               "cpu_governor", "cpu_turbo", "kernel_cmdline", "system_state",
-              "tool_versions", "nginx_config")
+              "tool_versions", "nginx_config", "mixed_placement")
 
 
 def read_json(path):

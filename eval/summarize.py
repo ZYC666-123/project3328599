@@ -482,6 +482,17 @@ def compress_cpulist(nums):
     return ",".join(spans)
 
 
+def mixed_placement_doc(sysbench_cpus, server_cpus, client_cpus):
+    """规范化 mixed 分核布局配置；未提供分核参数时返回 None。"""
+    if not server_cpus and not client_cpus:
+        return None
+    return {
+        "sysbench_cpus": compress_cpulist(parse_cpulist(sysbench_cpus)),
+        "redis_server_cpus": compress_cpulist(parse_cpulist(server_cpus)),
+        "redis_client_cpus": compress_cpulist(parse_cpulist(client_cpus)),
+    }
+
+
 def _cpu_max_freq_khz(cpu):
     for pat in ("cpuinfo_max_freq", "scaling_max_freq"):
         v = _read_text("/sys/devices/system/cpu/cpu%d/cpufreq/%s" % (cpu, pat))
@@ -792,6 +803,9 @@ def cmd_fingerprint(args):
         "reps": args.reps,
         "mode": args.mode,
         "cpuset": args.cpuset,
+        "mixed_placement": mixed_placement_doc(
+            args.cpuset, getattr(args, "server_cpus", ""),
+            getattr(args, "client_cpus", "")),
         "methodology": "team-repo docs/methodology.md v0.5",
     }
     write_json(args.out, data)
@@ -1165,6 +1179,9 @@ def cmd_summary(args):
         "appendix": bool(getattr(args, "appendix", 0)
                          or docs[0].get("baseline") == "c"),
         "cpuset": getattr(args, "cpuset", None),
+        "mixed_placement": mixed_placement_doc(
+            getattr(args, "cpuset", ""), getattr(args, "server_cpus", ""),
+            getattr(args, "client_cpus", "")),
         "fixed_vars": {
             "applied": getattr(args, "fixed_applied", None),
             "notes": getattr(args, "fixed_notes", None),
@@ -1219,6 +1236,8 @@ def main():
     p1.add_argument("--reps", type=int, default=5)
     p1.add_argument("--mode", default="skeleton")
     p1.add_argument("--cpuset", default="")
+    p1.add_argument("--server-cpus", default="")
+    p1.add_argument("--client-cpus", default="")
     p1.add_argument("--policy", default=None,
                     help="目录名 <policy-or-adaptive> 段，如 a-eevdf / b-scx_rusty / adaptive")
     p1.add_argument("--target-policy", default=None,
@@ -1235,6 +1254,8 @@ def main():
     p3.add_argument("--reps", type=int, default=5)
     p3.add_argument("--adaptive", type=int, default=0)
     p3.add_argument("--cpuset", default=None)
+    p3.add_argument("--server-cpus", default="")
+    p3.add_argument("--client-cpus", default="")
     p3.add_argument("--fixed-applied", default=None)
     p3.add_argument("--fixed-notes", default=None)
     # docs/interface.md §6：decisions.jsonl 通过 validate 时传 0，未执行则不传。

@@ -5,7 +5,8 @@
 # 而本地副本的版本号无法实时核实；写死版本号会随团队升版变成错误陈述，
 # 章节号则稳定。目录布局对应 §8，固定变量对应 §5。
 # 参数: --profile l1|l2-bare|l2-vm --baseline a|b|c --adaptive --policy NAME --reps 5
-#       --mode skeleton|real --cpuset LIST --duration SEC --warmup SEC --skip-fixed-vars
+#       --mode skeleton|real --cpuset LIST --server-cpus LIST --client-cpus LIST
+#       --duration SEC --warmup SEC --skip-fixed-vars
 #
 # 结果目录（methodology §8）: results/<date>-<profile>-<workload>-<policy-or-adaptive>/
 #   每个 workload 一个目录，raw/ 放该 workload 的 N 次原始数据；
@@ -31,6 +32,8 @@ REPS=5
 MODE="skeleton"
 CPUSET=""
 CPUSET_SRC=""     # 探测来源；all_cpus_fallback = 未取到 P/E 证据、兜底绑全核
+SERVER_CPUS=""    # mixed 分核：Redis 服务端允许 CPU；与 CLIENT_CPUS 同时给出
+CLIENT_CPUS=""    # mixed 分核：redis-benchmark 允许 CPU
 SKIP_FIXED_VARS=0
 DURATION=60
 WARMUP=10
@@ -65,6 +68,11 @@ usage() {
                          取不到 P/E 证据时兜底绑全部核（含 E 核）并在 stderr 提示；
                          判定来源写入 env-fingerprint.json 的 cpuset_source，
                          all_cpus_fallback = 未确认，此结果仅适用于非大小核机器
+  --server-cpus LIST     mixed 分核布局：Redis 服务端必须实际亲和到的 CPU 列表
+  --client-cpus LIST     mixed 分核布局：redis-benchmark 绑定的 CPU 列表
+                         两项必须同时给出，且不相交、不共享 SMT 兄弟、均在 --cpuset 内；
+                         sysbench/预热/nginx 仍使用 --cpuset。省略时维持旧单 cpuset 行为。
+                         real 模式启动前会校验 redis-server 实际亲和，不匹配即退出 4
   --duration SEC         稳态时长，默认 60
   --warmup SEC           预热时长，默认 10
   --skip-fixed-vars      不改 governor / turbo（仅调试用，正式数据必须为 0）
@@ -83,7 +91,8 @@ usage() {
 退出码: 0 成功；2 参数错误
         3 real 模式依赖/内核状态不符（profile 与机器形态不符、adaptive 缺 policy socket、
           baseline A/B sched_ext 状态不符或基线 B 调度器启动失败、baseline C 非 6.6 内核）
-        4 负载依赖缺失 / 编译源树不存在（E_DEPENDENCY、E_SRCTREE）
+        4 负载依赖缺失 / 编译源树不存在 / mixed 分核 Redis 亲和不符
+          （E_DEPENDENCY、E_SRCTREE、E_REDIS_AFFINITY）
         5 负载执行失败（warmup / build / clean / wrk2 / redis / sysbench）
         6 负载输出解析失败（E_PARSE，工具版本与预期不符）
         固定变量设置失败不单独占用退出码：降级为 fixed_vars.applied=partial 并继续
@@ -99,6 +108,8 @@ while [[ $# -gt 0 ]]; do
     --reps)             REPS="$2";     shift 2 ;;
     --mode)             MODE="$2";     shift 2 ;;
     --cpuset)           CPUSET="$2";   shift 2 ;;
+    --server-cpus)      SERVER_CPUS="$2"; shift 2 ;;
+    --client-cpus)      CLIENT_CPUS="$2"; shift 2 ;;
     --duration)         DURATION="$2"; shift 2 ;;
     --warmup)           WARMUP="$2";   shift 2 ;;
     --skip-fixed-vars)  SKIP_FIXED_VARS=1; shift ;;
@@ -217,6 +228,17 @@ assert_baseline_c_host() {
   fi
   return 0
 }
+
+# ---------- mixed 分核布局预检 ----------
+# 在跑任何 workload 之前 fail-fast，避免 latency/throughput 跑完才在 mixed 才发现 CPU 布局或 Redis 亲和不对。
+if [[ -n "$SERVER_CPUS" || -n "$CLIENT_CPUS" ]]; then
+  PLACE_ARGS=(--check-placement --cpuset "$CPUSET" \
+              --server-cpus "$SERVER_CPUS" --client-cpus "$CLIENT_CPUS")
+  if [[ "$MODE" == "real" ]]; then
+    PLACE_ARGS+=(--verify-redis)
+  fi
+  "$PY" "$ROOT/eval/workloads/run_mixed.py" "${PLACE_ARGS[@]}" || exit $?
+fi
 
 if [[ "$MODE" == "real" ]]; then
   assert_profile_matches_host || exit 3
@@ -599,6 +621,9 @@ apply_fixed_vars() {
 
 echo "[1/3] 固定变量 (methodology §5)"
 echo "  cpuset=$CPUSET  warmup=${WARMUP}s  steady=${DURATION}s"
+if [[ -n "$SERVER_CPUS" ]]; then
+  echo "  mixed split placement: redis-server=$SERVER_CPUS redis-benchmark=$CLIENT_CPUS sysbench/warmup=$CPUSET"
+fi
 apply_fixed_vars
 echo "  applied=$FIXED_APPLIED ($FIXED_NOTES)"
 
@@ -657,8 +682,8 @@ for WL in latency throughput mixed; do
   "$PY" "$ROOT/eval/summarize.py" fingerprint \
     --out "$OUT/env-fingerprint.json" \
     --profile "$PROFILE" --baseline "$BASELINE" --reps "$REPS" --mode "$MODE" \
-    --cpuset "$CPUSET" --policy "$POLICY_TAG" --target-policy "$TARGET_POLICY" \
-    --appendix "$APPENDIX"
+    --cpuset "$CPUSET" --server-cpus "$SERVER_CPUS" --client-cpus "$CLIENT_CPUS" \
+    --policy "$POLICY_TAG" --target-policy "$TARGET_POLICY" --appendix "$APPENDIX"
 
   for REP in $(seq 1 "$REPS"); do
     assert_baseline_state || exit 3
@@ -677,11 +702,15 @@ for WL in latency throughput mixed; do
       start_adaptive_agent "$ROUND_DIR" "$AGENT_STEPS"
     fi
     WL_RC=0
+    WL_EXTRA=()
+    if [[ "$WL" == "mixed" && -n "$SERVER_CPUS" ]]; then
+      WL_EXTRA=(--server-cpus "$SERVER_CPUS" --client-cpus "$CLIENT_CPUS")
+    fi
     bash "$ROOT/eval/workloads/$WL.sh" \
       --out "$OUT/parts/rep-${REP}.json" \
       --rep "$REP" --profile "$PROFILE" --baseline "$BASELINE" \
       --mode "$MODE" --duration "$DURATION" --warmup "$WL_WARMUP" \
-      --cpuset "$CPUSET" || WL_RC=$?
+      --cpuset "$CPUSET" "${WL_EXTRA[@]}" || WL_RC=$?
     if [[ "$WL_RC" -ne 0 ]]; then
       if [[ -n "${ADAPTIVE_PID:-}" ]]; then
         stop_adaptive_agent || true
@@ -736,8 +765,10 @@ for WL in latency throughput mixed; do
   fi
 
   "$PY" "$ROOT/eval/summarize.py" summary --dir "$OUT" --reps "$REPS" \
-    --adaptive "$ADAPTIVE" --cpuset "$CPUSET" --fixed-applied "$FIXED_APPLIED" \
-    --fixed-notes "$FIXED_NOTES" --workload "$WL" --appendix "$APPENDIX" "${DEC_ARG[@]}"
+    --adaptive "$ADAPTIVE" --cpuset "$CPUSET" \
+    --server-cpus "$SERVER_CPUS" --client-cpus "$CLIENT_CPUS" \
+    --fixed-applied "$FIXED_APPLIED" --fixed-notes "$FIXED_NOTES" \
+    --workload "$WL" --appendix "$APPENDIX" "${DEC_ARG[@]}"
   "$PY" "$ROOT/eval/plots/make_plots.py" --dir "$OUT"
 done
 
