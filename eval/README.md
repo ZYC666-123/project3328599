@@ -21,6 +21,8 @@ L2-bare 的 CPU 拓扑、P-core cpuset、governor、turbo、SwapUsed 和 scx 版
 - `workloads/`：`latency.sh`、`throughput.sh`、`mixed.sh` 及对应 Python runner。
 - `run_all.sh`：统一入口。一次执行顺序跑 latency、throughput、mixed 三类 workload，每类各自 `--reps` 轮并产出独立目录；当前没有单 workload 选择参数。
 - `summarize.py`：生成环境指纹、合并每轮结果、计算 median / IQR。
+- `compare_results.py`：跨基线汇总/对比多个 measured 结果目录（过滤不可报告目录、检查环境一致性、计算相对 A 的差值与噪声底，输出 JSON/Markdown/CSV；见 §9）。
+- `audit_mixed_diag.py`：mixed 专项诊断包（`ace-mixed-*.zip` 或解压目录）证据与一致性审计（见 §8）。
 - `plots/make_plots.py`：从 `summary.json` 生成图表；非 measured 结果不出图。
 - `README-执行手册.md`：L2-bare 数据机执行步骤；`README-运行说明.md`：P1-0/D7/附录回执模板。
 
@@ -108,3 +110,33 @@ Agent 运行摘要采用 `docs/interface.md` schema 0.2。汇总时保留 `data_
 `agent_invalid_rounds`，不进入均值。harness 已实现每个 workload×rep 独立启停 Agent 的生命周期（Issue #20 P0-1）。
 
 仓库 `results/` 当前只有 `.gitkeep`，尚无已提交的正式测量结果；不得据此声称性能矩阵已完成。
+
+## 8. mixed 专项诊断包审计
+
+A 侧 `kernel/policy_service/mixed_ab.py` 产出的一次性诊断包（`ace-mixed-*.zip`，始终 `formal=false`）用以下命令审计：
+
+~~~bash
+python3 eval/audit_mixed_diag.py /var/tmp/ace-mixed-xxx.zip \
+  --code-dir kernel/policy_service --out /tmp/mixed-audit.json
+~~~
+
+- 核对 `series.json` 的 `formal=false`、无重试的 A/B 顺序与 `BLOCKED`/`DIAGNOSTIC_ONLY` 一致性；校验 A/B 及轮前轮后指纹、脚本/二进制记录、绑核（server 0-15、client 0-9,12-15）、状态记录、内核日志、客户端 SET/GET、Rusty `mig=` 统计与采样完整性。
+- `--code-dir` 必须指向生成该诊断包时实际使用的那三份脚本所在目录；PR #41（`fe090f8`，merge `b8041ee`）已合入 `main`，与 `ACE-mixed-AB-v2` 离线包一致，默认指向 `kernel/policy_service` 即可；若使用其他版本包则指向对应目录，避免脚本哈希误报。
+- 退出码：`0` = 证据自洽且 `DIAGNOSTIC_ONLY`；`1` = 证据自洽但 `BLOCKED`；`2` = 证据缺失或不一致。B 轮清理尾样本等非阻断问题会列为 `warnings`，不掩盖。
+- 该审计只针对专项诊断，通过也不代表正式矩阵解冻；正式轮次仍按 `docs/methodology.md` §8 与 `validate decisions` 验收。
+
+## 9. 正式矩阵跨基线对比汇总
+
+`eval/compare_results.py` 只读取已落盘的 `summary.json` 与 `env-fingerprint.json`，不执行负载、不补值：
+
+~~~bash
+python3 eval/compare_results.py results/ \
+  --expected-reps 5 --profile l2-bare --out /tmp/ace-comparison
+~~~
+
+- 纳入条件：`status=measured`、`measured=true`、`profile=l2-bare`、`reps_expected == reps_found == 5`、`reps_excluded_invalid` 为空、`fixed_vars.applied` 为 true；adaptive 额外要求 `reportable=true`、`degraded=false`、`failed=0`、无 `agent_invalid_rounds` 且 `agent_data_quality != invalid`。
+- 自动排除并列出原因：skeleton/占位、`appendix=true` 或 baseline C、重复的 workload×mode 目录、指纹核验不通过，以及环境漂移（kernel/distro/cpuset/profile/governor/turbo/system_state/nginx_config 等跨目录不一致）。
+- 汇总每个 workload 全部数值指标的 median / IQR（取 `summarize.py` 的统计值），对比 B、adaptive 相对基线 A 的差值与百分比，并以 **基线 A 的 IQR** 作为噪声底（`beyond_baseline_iqr`）；`direction=context` 的指标只作口径参考，不判定优劣。
+- 输出（`--out` 目录）：`comparison.json`（完整报告）、`comparison.md`（对比表）、`comparison.csv`（逐指标逐模式明细）；不传 `--out` 时默认打印 Markdown，`--json` 打印 JSON。
+- 退出码：`0` = COMPLETE（3 workload × 3 模式共 9 个组合齐全且无一致性错误）；`1` = PARTIAL（有可用组合但矩阵不全）；`2` = INVALID / NO_DATA（一致性错误、重复组合或无可用数据）。
+- 该工具只是 B 侧自动汇总与自检，不替代人工审计；`COMPLETE` 也不代表正式矩阵已解冻，仍需按 methodology §8 与 D7/A2 的现场证据核对。
