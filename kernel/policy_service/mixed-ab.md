@@ -23,3 +23,5 @@ python3 -I -S mixed_ab.py --run
 回传终端末行、退出码及 /var/tmp/ace-mixed-*.zip。series.json 标为 BLOCKED 或 DIAGNOSTIC_ONLY，始终 formal=false。A/B 目录查看 before/after.json、state.jsonl、kernel.log、samples/window.jsonl、client.log 和 client.jsonl；B 另有 scheduler.log、rusty.log 与 rusty.jsonl。若 sched_schedstats=0 不使用 wait_ms。日志可能含系统信息，仅团队内部传输。
 
 退出后核对 sched_ext 为 disabled、无残留 scx_rusty、no_turbo 与检查前一致，服务已恢复。异常时保留目录和现场，勿按名称批量杀进程。
+
+修订说明：清理时先等待 sampler 结束再停自有 scheduler，避免清理动作产生 disabled 尾样本。内核已自行回退时保留真实状态。无论 after 校验结果如何，清理阶段都会单独读取剩余内核消息至 EAGAIN，重复 stall 不会截断后续调用栈。持续刷屏超过 3 秒、读失败或环形缓冲区覆盖时标记 BLOCKED，检查 result.json。

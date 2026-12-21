@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-use mixed A/B diagnostic for the original L2 host. No formal samples."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -90,6 +91,31 @@ def kernel_lines(fd, out):
         out.write(line)
         require(not STALL.search(line), "kernel stall: " + line[:200])
     raise RuntimeError("kernel log backlog")
+
+
+def drain_kernel(fd, out, errors):
+    """Keep the dump after the first stall, including repeated stall records."""
+    deadline = time.monotonic() + 3
+    stall_seen = False
+    while time.monotonic() < deadline:
+        try:
+            data = os.read(fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            if exc.errno != errno.EPIPE:
+                raise
+            # /dev/kmsg advances to the oldest available record on overrun.
+            if "kernel log overrun" not in errors:
+                errors.append("kernel log overrun")
+            continue
+        require(data, "kernel log unavailable during cleanup")
+        line = data.decode(errors="replace")
+        out.write(line)
+        if not stall_seen and STALL.search(line):
+            errors.append("kernel stall during drain: " + line[:200])
+            stall_seen = True
+    errors.append("kernel log drain timeout; evidence incomplete")
 
 
 def check_policy(pair, b):
@@ -238,12 +264,15 @@ def trial(folder, b, fd, fingerprint):
     except BaseException as exc:
         errors.append(repr(exc))
     finally:
-        for key in ("client", "sysbench", "warmup", "scheduler", "rusty", "sampler", "server", "nginx"):
+        for key in ("client", "sysbench", "warmup", "sampler", "scheduler", "rusty", "server", "nginx"):
             if key in procs:
                 try:
                     if key == "scheduler" and not errors and procs[key].poll() is not None:
                         errors.append("Rusty exited before requested stop")
                     record(stop_requested=key)
+                except Exception as exc:
+                    errors.append(repr(exc))
+                try:
                     stop(procs[key])
                 except Exception as exc:
                     errors.append(repr(exc))
@@ -257,9 +286,13 @@ def trial(folder, b, fd, fingerprint):
             after = identity()
             save(folder/"after.json", after)
             require(after == fingerprint, "environment drift")
-            kernel_lines(fd, klog)
         except Exception as exc:
             errors.append(repr(exc))
+        finally:
+            try:
+                drain_kernel(fd, klog, errors)
+            except Exception as exc:
+                errors.append(repr(exc))
         for thread in readers:
             thread.join(timeout=2)
             if thread.is_alive():
