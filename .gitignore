@@ -27,9 +27,8 @@ env-fingerprint.json
 # 赛题 PDF 与官方资料不传公开仓库
 *.pdf
 
-# 发给 A 的临时打包产物（仅用于线下交换，不入库）
-swap(B)/
-swap(B).zip
+# 临时文件夹
+tmp/
 
 # 不上传的个人阅读文档
 docs/manual-testing.md
