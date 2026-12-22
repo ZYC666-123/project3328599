@@ -73,10 +73,21 @@ def placement(server, client, root=Path("/sys/devices/system/cpu")):
     return dict(server=server, client=client, siblings=siblings)
 
 
-def snapshot(plan):
+def workload_membership(pid, expected):
+    lines = Path("/proc/%d/cgroup" % pid).read_text().splitlines()
+    path = next((line[3:] for line in lines if line.startswith("0::")), "")
+    require(path == expected or path.startswith(expected + "/"),
+            "PID %d outside workload cgroup %s: %s" % (pid, expected, path))
+    return path
+
+
+def snapshot(plan, workload_cgroup=None):
     data = identity()
     if plan:
         data["placement"] = placement(plan["server"], plan["client"])
+    if workload_cgroup is not None:
+        data["workload_cgroup"] = workload_cgroup
+        data["runner_cgroup"] = workload_membership(os.getpid(), workload_cgroup)
     return data
 
 
@@ -84,7 +95,7 @@ def recovery(folder, fingerprint, record):
     # Retry only the post-run readback, never a workload or a scheduler.
     for attempt in range(21):
         try:
-            after = snapshot(fingerprint.get("placement"))
+            after = snapshot(fingerprint.get("placement"), fingerprint.get("workload_cgroup"))
             break
         except Exception as exc:
             record(readback_attempt=attempt + 1, failure=repr(exc))
@@ -326,6 +337,9 @@ def trial(folder, b, fd, fingerprint):
         guard()
         for proc, mask in [(client, client_mask), (server, server_mask), (sb, ALL)]:
             check_mask(proc.pid, mask)
+            cgroup = fingerprint.get("workload_cgroup")
+            if cgroup is not None:
+                record(pid=proc.pid, verified_cgroup=workload_membership(proc.pid, cgroup))
             record(pid=proc.pid, verified_mask=mask)
         wait_until(lambda _: sb.poll() == client.poll() == 0, 180)
         readers[-1].join(timeout=1)
@@ -378,7 +392,7 @@ def trial(folder, b, fd, fingerprint):
 
 def sequence(out, fd, fingerprint, result):
     for label in ("A", "B"):
-        require(snapshot(fingerprint.get("placement")) == fingerprint, "changed environment")
+        require(snapshot(fingerprint.get("placement"), fingerprint.get("workload_cgroup")) == fingerprint, "changed environment")
         print("mixed", label, flush=True)
         trial(out/label, label == "B", fd, fingerprint)
         result["completed"].append(label)
@@ -391,12 +405,19 @@ def main():
     parser.add_argument("--check", action="store_true", help="preflight only (default)")
     parser.add_argument("--server-cpus")
     parser.add_argument("--client-cpus")
+    parser.add_argument("--workload-cgroup", help="verify cgroup v2 membership in a dedicated diagnostic scope")
     args = parser.parse_args()
+    if args.workload_cgroup is not None:
+        path = Path(args.workload_cgroup)
+        require(path.is_absolute() and path != Path("/") and ".." not in path.parts
+                and str(path) == args.workload_cgroup, "expected a canonical non-root cgroup path")
+        require((Path("/sys/fs/cgroup") / str(path).lstrip("/") / "cpu.stat").is_file(),
+                "workload cgroup is missing cpu.stat")
     require(not (args.check and args.run), "choose one mode")
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     os.environ["LC_ALL"] = "C"
     os.umask(0o077)
-    fingerprint = snapshot(placement(args.server_cpus, args.client_cpus))
+    fingerprint = snapshot(placement(args.server_cpus, args.client_cpus), args.workload_cgroup)
     fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
     os.lseek(fd, 0, os.SEEK_END)
     with open(os.devnull, "w") as sink:

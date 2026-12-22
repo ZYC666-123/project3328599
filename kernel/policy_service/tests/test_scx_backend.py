@@ -32,10 +32,12 @@ class FakeProcess:
 
     def terminate(self):
         self.state_file.write_text("disabled\n", encoding="utf-8")
+        self.ops_file.write_text("", encoding="utf-8")
         self.returncode = 0
 
     def kill(self):
         self.state_file.write_text("disabled\n", encoding="utf-8")
+        self.ops_file.write_text("", encoding="utf-8")
         self.returncode = -9
 
     def wait(self, timeout=None):
@@ -45,6 +47,7 @@ class FakeProcess:
 
     def crash(self):
         self.state_file.write_text("disabled\n", encoding="utf-8")
+        self.ops_file.write_text("", encoding="utf-8")
         self.returncode = 137
 
 
@@ -203,6 +206,26 @@ class ScxBackendTests(unittest.TestCase):
         self.assertTrue(status["fallback"])
         self.assertEqual(status["state"], "disabled")
         self.assertIsNone(status["ops"])
+
+    def test_unload_preserves_observed_fallback(self):
+        self.assertTrue(self.backend.apply("scx_simple", {})["ok"])
+        self.factory.processes[-1].crash()
+        with self.assertLogs("ace.policy_service.scx", level="INFO") as logs:
+            self.assertEqual(self.backend.unload(), {"ok": True, "state": "disabled"})
+        self.assertTrue(self.backend.status()["fallback"])
+        self.assertTrue(any("fallback_observed" in entry for entry in logs.output))
+        self.assertTrue(any("unload_confirmed" in entry for entry in logs.output))
+
+    def test_unload_checks_kernel_when_no_process_is_owned(self):
+        for state, ops in (("enabled", "rusty"), ("disabled", "rusty"), ("unknown", "")):
+            with self.subTest(state=state, ops=ops):
+                self.state_file.write_text(state)
+                self.ops_file.write_text(ops)
+                self.assertEqual(self.backend.unload()["error"]["code"], "E_BUSY")
+                self.assertEqual(self.state_file.read_text(), state)
+        self.state_file.write_text("disabled")
+        self.ops_file.write_text("")
+        self.assertTrue(self.backend.unload()["ok"])
 
     def test_unsupported_kernel_and_missing_btf_are_structured(self):
         wrong_kernel = self.make_backend(kernel_release="7.0.0")
