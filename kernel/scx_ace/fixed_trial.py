@@ -15,7 +15,7 @@ SYSFS = Path("/sys/kernel/sched_ext")
 
 def candidates():
     plan = {"default": None}
-    for name in ("scx_simple", "scx_rusty"):
+    for name in ("scx_simple", "scx_rusty", "scx_lavd"):
         plan[name] = {"policy": name, "params": {}}
     for name, params in ace_schema()["x-ace-presets"].items():
         plan[name] = {"policy": "scx_ace", "params": params}

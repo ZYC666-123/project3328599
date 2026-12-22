@@ -85,6 +85,11 @@ def snapshot(plan, workload_cgroup=None):
     data = identity()
     if plan:
         data["placement"] = placement(plan["server"], plan["client"])
+        if "background" in plan:
+            require(cpu_set(plan["background"]).isdisjoint(cpu_set(plan["server"])),
+                    "background overlaps server")
+            require(plan["background"] == plan["client"], "background must use client pool")
+            data["placement"]["background"] = plan["background"]
     if workload_cgroup is not None:
         data["workload_cgroup"] = workload_cgroup
         data["runner_cgroup"] = workload_membership(os.getpid(), workload_cgroup)
@@ -239,6 +244,7 @@ def verify_samples(folder, pid, client, b, monitor_log, server_mask=ALL, client_
 def trial(folder, b, fd, fingerprint):
     plan = fingerprint.get("placement", {})
     server_mask, client_mask = plan.get("server", ALL), plan.get("client", CLIENT)
+    background = plan.get("background", ALL)
     folder.mkdir()
     procs, errors = {}, []
     klog = (folder/"kernel.log").open("w", buffering=1)
@@ -297,7 +303,10 @@ def trial(folder, b, fd, fingerprint):
             time.sleep(0.1)
 
     def bound(name, *args):
-        return start(name, ["taskset", "-c", {"server": server_mask, "client": client_mask}.get(name, ALL), *args])
+        return start(name, ["taskset", "-c", {
+            "server": server_mask, "client": client_mask,
+            "sysbench": background, "warmup": background,
+        }.get(name, ALL), *args])
 
     def ready(_):
         with socket.socket() as sock:
@@ -335,7 +344,7 @@ def trial(folder, b, fd, fingerprint):
                        "-n", "1000000", "-c", "50", "-t", "set,get", "-q")
         time.sleep(0.1)
         guard()
-        for proc, mask in [(client, client_mask), (server, server_mask), (sb, ALL)]:
+        for proc, mask in [(client, client_mask), (server, server_mask), (sb, background)]:
             check_mask(proc.pid, mask)
             cgroup = fingerprint.get("workload_cgroup")
             if cgroup is not None:
@@ -348,6 +357,8 @@ def trial(folder, b, fd, fingerprint):
             require(re.search(op + r": [\d.]+ requests per second, p50=[\d.]+ msec", raw), "missing " + op)
         verify_samples(folder/"samples", server.pid, client.pid, b, folder/"rusty.log",
                        server_mask, client_mask)
+        if "background" in plan:
+            validate_background(folder/"samples/window.jsonl", sb.pid, background)
         guard()
     except BaseException as exc:
         errors.append(repr(exc))
@@ -390,7 +401,26 @@ def trial(folder, b, fd, fingerprint):
     require(not errors, str(errors))
 
 
+def validate_background(path, pid, mask):
+    rows = [t for line in path.read_text().splitlines()
+            for t in json.loads(line).get("threads", []) if t["pid"] == pid]
+    require(rows and all(t["allowed"] == mask for t in rows), "missing or invalid sysbench mask")
+
+
 def sequence(out, fd, fingerprint, result):
+    plan = fingerprint.get("placement", {})
+    if "background" in plan:
+        for label in ("shared", "isolated"):
+            target = dict(plan)
+            if label == "shared":
+                del target["background"]
+            expected = dict(fingerprint, placement=target)
+            require(snapshot(target, fingerprint.get("workload_cgroup")) == expected,
+                    "changed environment")
+            trial(out/label, False, fd, expected)
+            result["completed"].append(label)
+        result["status"] = "DIAGNOSTIC_ONLY"
+        return
     for label in ("A", "B"):
         require(snapshot(fingerprint.get("placement"), fingerprint.get("workload_cgroup")) == fingerprint, "changed environment")
         print("mixed", label, flush=True)
@@ -403,6 +433,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--check", action="store_true", help="preflight only (default)")
+    parser.add_argument("--two-pool", action="store_true", help="compare sysbench masks under default scheduling")
     parser.add_argument("--server-cpus")
     parser.add_argument("--client-cpus")
     parser.add_argument("--workload-cgroup", help="verify cgroup v2 membership in a dedicated diagnostic scope")
@@ -417,7 +448,12 @@ def main():
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     os.environ["LC_ALL"] = "C"
     os.umask(0o077)
-    fingerprint = snapshot(placement(args.server_cpus, args.client_cpus), args.workload_cgroup)
+    plan = placement(args.server_cpus, args.client_cpus)
+    if args.two_pool:
+        require(args.server_cpus == "0-7" and args.client_cpus == "8-15",
+                "two-pool requires --server-cpus 0-7 --client-cpus 8-15")
+        plan["background"] = plan["client"]
+    fingerprint = snapshot(plan, args.workload_cgroup)
     fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
     os.lseek(fd, 0, os.SEEK_END)
     with open(os.devnull, "w") as sink:
