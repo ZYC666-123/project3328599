@@ -79,8 +79,13 @@ def validate_observation_dict(data: Any) -> list[str]:
     if "window_ms" in data:
         if not _is_int(data["window_ms"]):
             errors.append("window_ms must be an integer")
-        elif data["window_ms"] != 1000:
-            errors.append("window_ms must be 1000")
+        elif data["window_ms"] <= 0:
+            errors.append("window_ms must be a positive integer")
+
+    if "runq_samples" in data and data["runq_samples"] is not None:
+        samples = data["runq_samples"]
+        if not _is_int(samples) or samples < 0:
+            errors.append("runq_samples must be null or a non-negative integer")
 
     for name in ("nr_running", "runq_p99_us", "wakeup_rate", "ctx_switch_rate"):
         if name in data:

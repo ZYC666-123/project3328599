@@ -109,7 +109,7 @@ class MockBackend:
         self._ops = None
         self._key = None
         self._enabled_at = None
-        self._fallback = False
+        # Keep observed fallback until the next successful apply (interface.md §1 rule 4).
 
     def inject_fallback(self) -> None:
         """Simulate the kernel watchdog kicking the scheduler out."""

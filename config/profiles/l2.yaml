@@ -25,6 +25,12 @@ router:
   confirm_windows: 2
   throughput_min_running: 3.0
   latency_max_util: 0.80
+  # 使用 Observer 上报的受管 cgroup 用量计算 workload 利用率；
+  # cgroup 名取 --cgroup-root 的 basename，例如 /sys/fs/cgroup/system.slice/ace-workload.scope。
+  # 观测缺 cgroups/usage_us 时跳过分类并保持当前类，不按 0 处理。
+  workload_scope:
+    enabled: true
+    cgroup_name: ace-workload.scope
   hysteresis:
     latency_enter_us: 2500
     latency_exit_us: 1500

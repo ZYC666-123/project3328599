@@ -11,6 +11,7 @@ from agent.profile import (
     load_profile,
     observer_from_profile,
     router_config_from_profile,
+    router_from_profile,
 )
 from agent.observer import JsonlObserver
 
@@ -54,6 +55,13 @@ class L2ProfileTest(unittest.TestCase):
         backend = self.profile["backend"]
         self.assertEqual(backend["kind"], "unix")
         self.assertEqual(backend["address"], "unix:///run/ace/policy.sock")
+
+    def test_router_uses_observer_workload_cgroup_scope(self) -> None:
+        config = router_config_from_profile(self.profile)
+        self.assertTrue(config.workload_scope.enabled)
+        self.assertEqual(config.workload_scope.cgroup_name, "ace-workload.scope")
+        router = router_from_profile(self.profile)
+        self.assertEqual(router.effective_cpus, 16)
 
 
 class DegradedProfileTest(unittest.TestCase):

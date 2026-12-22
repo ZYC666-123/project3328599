@@ -116,6 +116,7 @@ class Observation:
     ctx_switch_rate: float = 0.0
     psi_cpu_some: float = 0.0
     psi_io_some: float = 0.0
+    runq_samples: int | None = None
     cgroups: tuple[dict, ...] = ()
 
     def __post_init__(self) -> None:
@@ -127,12 +128,19 @@ class Observation:
                 or (isinstance(value, float) and not math.isfinite(value))
             ):
                 raise ValueError(f"{name} must be a finite number")
+        if self.runq_samples is not None and (
+            isinstance(self.runq_samples, bool)
+            or not isinstance(self.runq_samples, int)
+            or self.runq_samples < 0
+        ):
+            raise ValueError("runq_samples must be a non-negative integer or None")
 
     @classmethod
     def from_dict(cls, data: dict) -> "Observation":
         missing = [name for name in _OBSERVATION_FIELDS if name not in data]
         if missing:
             raise ValueError(f"observation missing fields: {', '.join(missing)}")
+        runq_samples = data.get("runq_samples")
         return cls(
             ts=int(data["ts"]),
             window_ms=int(data["window_ms"]),
@@ -143,6 +151,7 @@ class Observation:
             ctx_switch_rate=float(data["ctx_switch_rate"]),
             psi_cpu_some=float(data["psi_cpu_some"]),
             psi_io_some=float(data["psi_io_some"]),
+            runq_samples=None if runq_samples is None else int(runq_samples),
             cgroups=tuple(data.get("cgroups") or ()),
         )
 
@@ -158,6 +167,8 @@ class Observation:
             "psi_cpu_some": self.psi_cpu_some,
             "psi_io_some": self.psi_io_some,
         }
+        if self.runq_samples is not None:
+            data["runq_samples"] = self.runq_samples
         if include_cgroups:
             data["cgroups"] = list(self.cgroups)
         return data
