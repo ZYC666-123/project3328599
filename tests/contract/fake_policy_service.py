@@ -51,7 +51,19 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             body = {}
         if self.path == "/apply":
-            result = self.backend.apply(str(body.get("policy")), body.get("params") or {})
+            policy = str(body.get("policy"))
+            if policy == "default":
+                self._send(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "E_PARAM",
+                            "message": "unknown policy: default",
+                        },
+                    }
+                )
+                return
+            result = self.backend.apply(policy, body.get("params") or {})
             self._send(dataclasses.asdict(result))
         elif self.path == "/unload":
             self.backend.unload()

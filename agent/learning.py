@@ -33,6 +33,9 @@ class LearningConfig:
     max_experiences: int = 512
     replay_every: int = 32
     reward_mode: str = "binary"
+    # 折扣因子 ∈ [0,1]：1.0 = 累计均值（旧行为）；<1 = 近期奖励权重更高，
+    # 适配非平稳奖励（调度器性能随负载/版本漂移）。0 表示只看最近一次奖励。
+    discount: float = 1.0
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "LearningConfig":
@@ -67,17 +70,24 @@ class LearningConfig:
             max_experiences=max(1, int(data.get("max_experiences", 512))),
             replay_every=max(1, int(data.get("replay_every", 32))),
             reward_mode=reward_mode,
+            discount=max(0.0, min(1.0, float(data.get("discount", 1.0)))),
         )
 
 
 class ContextualBandit:
-    """UCB1 over (load context, policy) pairs with bounded experience replay."""
+    """Discounted UCB1 over (load context, policy) pairs.
+
+    ``config.discount < 1`` 用指数折扣给近期奖励更高权重，适配非平稳奖励；
+    ``discount == 1`` 退化为累计均值的标准 UCB1。经验重放有界（max_experiences），
+    与折扣配合即“有界内存 + 近期加权”的滑动窗口折扣 UCB。
+    """
 
     def __init__(self, config: LearningConfig | None = None):
         self.config = config or LearningConfig()
         self._contexts: dict[str, dict] = {}
         self._experiences: deque[dict] = deque(maxlen=self.config.max_experiences)
         self.updates = 0
+        self._selections = 0
         self.last_error: str | None = None
         self._load()
 
@@ -127,29 +137,42 @@ class ContextualBandit:
             return names[0]
 
         arms = self._contexts.get(context, {}).get("arms", {})
-        total = sum(int(arm.get("n", 0)) for arm in arms.values())
-        if self.config.exploration <= 0:
-            known = [
-                (self._mean(arms.get(name)), -index, name)
-                for index, name in enumerate(names)
-                if int((arms.get(name) or {}).get("n", 0)) > 0
-            ]
-            if not known:
-                return names[0]
-            return max(known)[2]
+        total = sum(float(arm.get("n", 0)) for arm in arms.values())
 
+        # 冷启动：未访问过的臂按确定性轮转各试一次（无论 exploration 是否开启），
+        # 否则无数据时会永远停在第一个臂，退化成固定规则。
+        unvisited = [
+            name
+            for name in names
+            if float((arms.get(name) or {}).get("n", 0)) == 0
+        ]
+        if unvisited:
+            chosen = unvisited[self._selections % len(unvisited)]
+            self._selections += 1
+            return chosen
+
+        if self.config.exploration <= 0:
+            # 全部访问过：纯贪心，按均值最大化（并列取靠前）。
+            self._selections += 1
+            best_name = names[0]
+            best_mean = float("-inf")
+            for name in names:
+                mean = self._mean(arms.get(name))
+                if mean > best_mean:
+                    best_mean = mean
+                    best_name = name
+            return best_name
+
+        # 全部访问过：UCB1 贪心 + 探索奖励。
+        self._selections += 1
         best_name = names[0]
         best_score = float("-inf")
         for name in names:
-            arm = arms.get(name) or {}
-            count = int(arm.get("n", 0))
-            if count == 0:
-                score = float("inf")
-            else:
-                bonus = self.config.exploration * math.sqrt(
-                    math.log(total + 1) / count
-                )
-                score = self._mean(arm) + bonus
+            count = float((arms.get(name) or {}).get("n", 0))
+            bonus = self.config.exploration * math.sqrt(
+                math.log(total + 1) / count
+            )
+            score = self._mean(arms.get(name)) + bonus
             if score > best_score:
                 best_score = score
                 best_name = name
@@ -168,9 +191,10 @@ class ContextualBandit:
 
         bucket = self._contexts.setdefault(context, {"arms": {}, "n": 0})
         arm = bucket["arms"].setdefault(policy, {"n": 0, "total": 0.0})
-        arm["n"] = int(arm["n"]) + 1
-        arm["total"] = float(arm["total"]) + value
-        bucket["n"] = int(bucket["n"]) + 1
+        discount = self.config.discount
+        arm["n"] = discount * float(arm["n"]) + 1.0
+        arm["total"] = discount * float(arm["total"]) + value
+        bucket["n"] = discount * float(bucket["n"]) + 1.0
         self._experiences.append(
             {"context": context, "policy": policy, "reward": value}
         )
@@ -189,9 +213,10 @@ class ContextualBandit:
             reward = float(experience["reward"])
             bucket = self._contexts.setdefault(context, {"arms": {}, "n": 0})
             arm = bucket["arms"].setdefault(policy, {"n": 0, "total": 0.0})
-            arm["n"] = int(arm["n"]) + 1
-            arm["total"] = float(arm["total"]) + reward
-            bucket["n"] = int(bucket["n"]) + 1
+            discount = self.config.discount
+            arm["n"] = discount * float(arm["n"]) + 1.0
+            arm["total"] = discount * float(arm["total"]) + reward
+            bucket["n"] = discount * float(bucket["n"]) + 1.0
 
     def reconfigure(self, config: LearningConfig) -> None:
         old_path = self.config.state_path
@@ -206,9 +231,9 @@ class ContextualBandit:
         return json.loads(json.dumps(self._contexts.get(context, {})))
 
     def _mean(self, arm: dict | None) -> float:
-        if not arm or int(arm.get("n", 0)) == 0:
+        if not arm or float(arm.get("n", 0)) == 0:
             return 0.0
-        return float(arm.get("total", 0.0)) / int(arm["n"])
+        return float(arm.get("total", 0.0)) / float(arm.get("n", 0))
 
     def _load(self) -> None:
         path = self.config.state_path
@@ -235,13 +260,13 @@ class ContextualBandit:
                     if not isinstance(arm, dict):
                         continue
                     try:
-                        count = int(arm.get("n", 0))
+                        count = float(arm.get("n", 0))
                         total = float(arm.get("total", 0.0))
                     except (TypeError, ValueError):
                         continue
                     arms[str(policy)] = {"n": count, "total": total}
                 try:
-                    context_count = int(bucket.get("n", 0))
+                    context_count = float(bucket.get("n", 0))
                 except (TypeError, ValueError):
                     context_count = 0
                 self._contexts[str(context)] = {

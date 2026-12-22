@@ -10,7 +10,7 @@ from typing import Callable
 from .backend import BackendError, SchedulerBackend
 from .cgroup import DegradationController, NoopDegradation
 from .decisions import DecisionLog
-from .models import ApplyResult, ErrorCode, Observation
+from .models import DEFAULT_POLICY, ApplyResult, ErrorCode, Observation
 from .observer import Observer
 from .router import LoadClass, Router, RouterConfig
 from .verification import (
@@ -21,6 +21,11 @@ from .verification import (
 )
 
 ReloadLoader = Callable[[], tuple[RouterConfig, VerificationConfig]]
+
+
+def policy_name(ops: str | None) -> str:
+    """Map disabled scheduling (ops=null) to the log/profile sentinel `default`."""
+    return DEFAULT_POLICY if ops is None else ops
 
 
 @dataclass
@@ -118,7 +123,11 @@ class AgentLoop:
             except BackendError:
                 available = None
             missing = (
-                sorted(set(router_config.policy_map.values()) - available)
+                sorted(
+                    set(router_config.policy_map.values())
+                    - available
+                    - {DEFAULT_POLICY}
+                )
                 if available
                 else []
             )
@@ -224,7 +233,8 @@ class AgentLoop:
             except BackendError as exc:
                 result = ApplyResult.failure(ErrorCode.UNKNOWN, str(exc))
 
-            noop = result.ok and status.ops == decision.policy
+            active_policy = policy_name(status.ops)
+            noop = result.ok and active_policy == decision.policy
             stats.decisions += 1
             self._append_log(
                 {
@@ -232,7 +242,7 @@ class AgentLoop:
                     "trigger": "router",
                     "load_class_from": decision.from_class.value,
                     "load_class_to": decision.load_class.value,
-                    "policy_from": status.ops,
+                    "policy_from": active_policy,
                     "policy_to": decision.policy,
                     "reason": decision.reason,
                     "confidence": decision.confidence,
@@ -259,6 +269,15 @@ class AgentLoop:
                     stats.noops += 1
                     self._pending_verification = None
                     self._pending_learning = None
+                    # noop 也给 incumbent 一条反馈：停留无劣化即“可接受”，否则
+                    # bandit 永远学不到 incumbent（默认策略）的好坏，退化成固定规则。
+                    self._record_learning(
+                        decision.load_class,
+                        decision.policy,
+                        decision.learning_context,
+                        self._noop_reward(),
+                        stats,
+                    )
                     self._say(
                         f"class {decision.from_class.value} -> {decision.load_class.value}: "
                         f"{decision.policy} already active, no switch"
@@ -288,7 +307,7 @@ class AgentLoop:
                         )
                     self._say(
                         f"switch {decision.from_class.value} -> {decision.load_class.value}: "
-                        f"{status.ops or 'eevdf'} -> {decision.policy} "
+                        f"{active_policy} -> {decision.policy} "
                         f"({result.switch_ms} ms, conf {decision.confidence})"
                     )
             else:
@@ -330,6 +349,11 @@ class AgentLoop:
         stats.rollbacks += 1
         result = self._restore_policy(pending.from_policy)
         self.router.rollback(observation.ts)
+        cooldown_ms = self.verifier.config.retry_cooldown_ms
+        if cooldown_ms > 0:
+            self.router.reject_policy(
+                pending.policy, observation.ts + cooldown_ms
+            )
         if pending.from_policy is None or pending.from_class is pending.to_class:
             self._bootstrap_pending = True
         self._append_log(
@@ -339,7 +363,7 @@ class AgentLoop:
                 "load_class_from": pending.to_class.value,
                 "load_class_to": pending.from_class.value,
                 "policy_from": pending.policy,
-                "policy_to": pending.from_policy,
+                "policy_to": policy_name(pending.from_policy),
                 "reason": verification.reason,
                 "confidence": None,
                 "confirm_windows": None,
@@ -357,7 +381,7 @@ class AgentLoop:
             stats,
         )
 
-        target = pending.from_policy or "eevdf"
+        target = policy_name(pending.from_policy)
         if result.ok:
             self._say(f"post-switch verification failed -> rollback to {target}")
             return False
@@ -376,7 +400,7 @@ class AgentLoop:
 
     def _restore_policy(self, policy: str | None) -> ApplyResult:
         try:
-            if policy:
+            if policy and policy != DEFAULT_POLICY:
                 return self.backend.apply(policy, {})
             self.backend.unload()
             return ApplyResult(ok=True, ops=None, switch_ms=0, state="disabled")
@@ -402,6 +426,11 @@ class AgentLoop:
                     stats.ts_gaps += 1
                     stats.max_gap_ms = max(stats.max_gap_ms, delta)
         stats.last_ts = ts
+
+    def _noop_reward(self) -> float:
+        if self.router.config.learning.reward_mode == "graded":
+            return 0.0
+        return 1.0
 
     def _verification_reward(self, verification: VerificationResult) -> float:
         if self.router.config.learning.reward_mode != "graded":
@@ -485,7 +514,7 @@ class AgentLoop:
                 from_class if from_class is not None else self.router.current
             ).value,
             "load_class_to": None,
-            "policy_from": ops,
+            "policy_from": policy_name(ops),
             "policy_to": None,
             "reason": reason,
             "confidence": None,

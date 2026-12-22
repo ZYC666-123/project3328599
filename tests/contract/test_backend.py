@@ -175,6 +175,26 @@ class BackendContract(_ContractBase):
         self.assertEqual(status.state, "disabled")
         self.assertIsNone(status.ops)
 
+    def test_default_policy_maps_to_unload(self) -> None:
+        self.assertTrue(self.backend.apply("scx_simple", {}).ok)
+        result = self.backend.apply("default", {})
+        self.assertTrue(result.ok, result.error)
+        self.assertIsNone(result.ops)
+        self.assertEqual(result.state, "disabled")
+        self.assertEqual(result.switch_ms, 0)
+        status = self.backend.status()
+        self.assertEqual(status.state, "disabled")
+        self.assertIsNone(status.ops)
+        again = self.backend.apply("default", {})
+        self.assertTrue(again.ok, again.error)
+        self.assertEqual(again.switch_ms, 0)
+
+    def test_default_policy_rejects_params(self) -> None:
+        result = self.backend.apply("default", {"slice_us": 1000})
+        self.assertFalse(result.ok)
+        assert result.error is not None
+        self.assertEqual(result.error["code"], ErrorCode.PARAM.value)
+
 
 class TestMockBackend(BackendContract, unittest.TestCase):
     def make_backend(self) -> MockBackend:
@@ -205,6 +225,18 @@ class TestMockBackend(BackendContract, unittest.TestCase):
         status = backend.status()
         self.assertEqual(status.state, "disabled")
         self.assertTrue(status.fallback)
+
+    def test_default_policy_preserves_fallback(self) -> None:
+        backend = MockBackend(switch_ms=0)
+        self.assertTrue(backend.apply("scx_simple", {}).ok)
+        backend.inject_fallback()
+        result = backend.apply("default", {})
+        self.assertTrue(result.ok, result.error)
+        status = backend.status()
+        self.assertEqual(status.state, "disabled")
+        self.assertTrue(status.fallback)
+        self.assertTrue(backend.apply("scx_rusty", {}).ok)
+        self.assertFalse(backend.status().fallback)
 
 
 class TestMockBackendSwitching(unittest.TestCase):

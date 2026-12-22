@@ -116,6 +116,37 @@ class TestRouterWorkloadScope(unittest.TestCase):
         self.assertEqual(router.classify(o, LoadClass.MIXED), LoadClass.MIXED)
         self.assertEqual(router.classify(o, LoadClass.LATENCY), LoadClass.LATENCY)
 
+    def test_idle_exit_uses_workload_util_not_host_util(self) -> None:
+        config = RouterConfig(
+            workload_scope=WorkloadScopeConfig(enabled=True, cgroup_name="ace-wl")
+        )
+        router = Router(config, effective_cpus=16)
+        # 144-obs diagnostic: host util 0.093, workload util 0.146; old exit 0.20
+        # trapped IDLE forever because host util never reached 0.10.
+        busy = obs(
+            util=0.093,
+            nr=4.3,
+            p99=10.0,
+            cgroups=({"name": "ace-wl", "usage_us": 2_347_986},),
+        )
+        self.assertEqual(router.classify(busy, LoadClass.IDLE), LoadClass.MIXED)
+
+        idle_noise = obs(
+            util=0.032,
+            nr=2.0,
+            p99=2995.0,
+            cgroups=({"name": "ace-wl", "usage_us": 1_016_837},),
+        )
+        self.assertEqual(router.classify(idle_noise, LoadClass.IDLE), LoadClass.IDLE)
+
+        idle_pressure = obs(
+            util=0.032,
+            nr=2.0,
+            p99=9000.0,
+            cgroups=({"name": "ace-wl", "usage_us": 1_021_513},),
+        )
+        self.assertEqual(router.classify(idle_pressure, LoadClass.IDLE), LoadClass.MIXED)
+
 
 if __name__ == "__main__":
     unittest.main()

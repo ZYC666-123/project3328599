@@ -67,6 +67,99 @@ class TestContextualBandit(unittest.TestCase):
         bandit.update(context, "scx_rusty", -1.0)
         self.assertEqual(bandit.select(context, "latency", "scx_lavd", available), "scx_lavd")
 
+    def test_exploration_rotates_unvisited_arms(self) -> None:
+        bandit = ContextualBandit(
+            learning_config(
+                candidates={"latency": ("scx_lavd", "scx_rusty", "scx_simple")}
+            )
+        )
+        context = bandit.context_key("latency", obs(1000))
+        available = {"scx_lavd", "scx_rusty", "scx_simple"}
+        picks = [
+            bandit.select(context, "latency", "scx_lavd", available)
+            for _ in range(3)
+        ]
+        # 未访问臂应被逐个尝试（轮转），而不是每次只选第一个。
+        self.assertEqual(len(set(picks)), 3)
+        self.assertEqual(sorted(picks), ["scx_lavd", "scx_rusty", "scx_simple"])
+
+    def test_no_exploration_round_robins_cold_start(self) -> None:
+        bandit = ContextualBandit(
+            learning_config(
+                exploration=0.0,
+                candidates={"latency": ("scx_lavd", "scx_rusty")},
+            )
+        )
+        context = bandit.context_key("latency", obs(1000))
+        available = {"scx_lavd", "scx_rusty"}
+        first = bandit.select(context, "latency", "scx_lavd", available)
+        second = bandit.select(context, "latency", "scx_lavd", available)
+        self.assertEqual({first, second}, {"scx_lavd", "scx_rusty"})
+
+    def test_no_exploration_greedy_after_warmup(self) -> None:
+        bandit = ContextualBandit(
+            learning_config(
+                exploration=0.0,
+                candidates={"latency": ("scx_lavd", "scx_rusty")},
+            )
+        )
+        context = bandit.context_key("latency", obs(1000))
+        available = {"scx_lavd", "scx_rusty"}
+        bandit.update(context, "scx_lavd", 1.0)
+        bandit.update(context, "scx_rusty", -1.0)
+        self.assertEqual(
+            bandit.select(context, "latency", "scx_lavd", available),
+            "scx_lavd",
+        )
+
+    def test_discount_weights_recent_rewards_more(self) -> None:
+        bandit = ContextualBandit(
+            learning_config(
+                discount=0.5,
+                candidates={"latency": ("scx_lavd",)},
+            )
+        )
+        context = bandit.context_key("latency", obs(1000))
+        bandit.update(context, "scx_lavd", 1.0)
+        bandit.update(context, "scx_lavd", -1.0)
+        arm = bandit.stats(context)["arms"]["scx_lavd"]
+        self.assertAlmostEqual(arm["n"], 1.5)
+        self.assertAlmostEqual(arm["total"], -0.5)
+        self.assertAlmostEqual(bandit._mean(arm), -0.5 / 1.5)
+
+    def test_unit_discount_is_cumulative_mean(self) -> None:
+        bandit = ContextualBandit(
+            learning_config(candidates={"latency": ("scx_lavd",)})
+        )
+        context = bandit.context_key("latency", obs(1000))
+        bandit.update(context, "scx_lavd", 1.0)
+        bandit.update(context, "scx_lavd", -1.0)
+        arm = bandit.stats(context)["arms"]["scx_lavd"]
+        self.assertEqual(arm["n"], 2)
+        self.assertEqual(arm["total"], 0.0)
+
+    def test_discount_survives_replay_and_persist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "router-learning.json")
+            config = learning_config(
+                discount=0.5,
+                replay_every=2,
+                state_path=path,
+                candidates={"latency": ("scx_lavd",)},
+            )
+            bandit = ContextualBandit(config)
+            context = bandit.context_key("latency", obs(1000))
+            bandit.update(context, "scx_lavd", 1.0)
+            bandit.update(context, "scx_lavd", -1.0)  # triggers replay
+            arm = bandit.stats(context)["arms"]["scx_lavd"]
+            self.assertAlmostEqual(arm["n"], 1.5)
+            self.assertAlmostEqual(arm["total"], -0.5)
+
+            reloaded = ContextualBandit(config)
+            arm2 = reloaded.stats(context)["arms"]["scx_lavd"]
+            self.assertAlmostEqual(arm2["n"], 1.5)
+            self.assertAlmostEqual(arm2["total"], -0.5)
+
     def test_unavailable_candidates_are_filtered(self) -> None:
         bandit = ContextualBandit(learning_config())
         context = bandit.context_key("latency", obs(1000))
@@ -126,6 +219,26 @@ class TestRouterLearningIntegration(unittest.TestCase):
         with self.assertRaises(ValueError):
             router.validate_policies({"scx_simple"})
 
+    def test_validate_policies_accepts_default_sentinel(self) -> None:
+        policy_map = {
+            name: "default"
+            for name in ("idle", "latency", "throughput", "mixed")
+        }
+        router = Router(
+            RouterConfig(
+                min_dwell_ms=0,
+                confirm_windows=1,
+                policy_map=policy_map,
+                learning=learning_config(candidates={"latency": ("default",)}),
+            )
+        )
+        router.validate_policies({"scx_simple"})
+        decision = router.decide(obs(1000))
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.policy, "default")
+        self.assertEqual(decision.policy_source, "learning")
+
     def test_decision_carries_learning_context(self) -> None:
         config = RouterConfig.from_dict(
             {
@@ -164,11 +277,12 @@ class SequenceObserver:
 
 
 class SamePolicyBackend:
-    def __init__(self) -> None:
+    def __init__(self, ops: str = "scx_rusty") -> None:
+        self._ops = ops
         self.applies: list[str] = []
 
     def status(self) -> Status:
-        return Status(state="enabled", ops="scx_rusty")
+        return Status(state="enabled", ops=self._ops)
 
     def apply(self, policy: str, params: dict) -> ApplyResult:
         self.applies.append(policy)
@@ -228,6 +342,39 @@ class TestLoopLearningIntegration(unittest.TestCase):
             record = next(iter(read_decisions(log.path)))
             self.assertTrue(record["apply"]["noop"])
             self.assertTrue(record["apply"]["ok"])
+
+    def test_noop_decision_rewards_the_incumbent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = RouterConfig.from_dict(
+                {
+                    "min_dwell_ms": 0,
+                    "confirm_windows": 1,
+                    "learning": {
+                        "enabled": True,
+                        "candidates": {"latency": ["scx_lavd", "scx_rusty"]},
+                    },
+                }
+            )
+            router = Router(config)
+            # 后端已运行 scx_lavd：首窗决策选中它时是 noop，也必须给 bandit 反馈。
+            backend = SamePolicyBackend(ops="scx_lavd")
+            loop = AgentLoop(
+                backend=backend,
+                observer=SequenceObserver([obs(1000)]),
+                router=router,
+                log=DecisionLog(Path(tmp) / "decisions.jsonl"),
+                interval_ms=0,
+                echo=False,
+            )
+
+            stats = loop.run(steps=1, interval_s=0)
+
+            self.assertEqual(stats.noops, 1)
+            self.assertEqual(stats.learning_updates, 1)
+            context = next(iter(router.learning._contexts))
+            arm = router.learning.stats(context)["arms"]["scx_lavd"]
+            self.assertEqual(arm["n"], 1)
+            self.assertEqual(arm["total"], 1.0)
 
     def test_verification_result_rewards_the_bandit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
