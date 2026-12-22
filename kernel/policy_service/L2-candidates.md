@@ -74,3 +74,5 @@ python3 kernel/scx_ace/fixed_trial.py --trial scx_lavd --output http-lavd-1 -- p
 - 已回退。在独占控制窗口，若真实 watchdog 事件后原服务仍运行，确认内核 disabled、ops 为空且 GET /status 的 fallback=true，执行 python3 kernel/policy_service/check_unload.py fallback。要求卸载幂等且 fallback 保留。附带同轮 watchdog 内核事件和服务日志。没有真实事件时标记待验，不制造线程饥饿，不把手动卸载或子进程退出当成 watchdog。
 
 将命令输出、退出码和日志一起回传。外部占用与回退场景需要分别准备前置条件，不能连续无条件执行。
+
+业务验效请按[逐窗请求和整轮编译口径](../observer/reward-metrics.md)接入。旧版进度和汇总仅用于诊断。
