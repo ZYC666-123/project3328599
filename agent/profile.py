@@ -18,6 +18,7 @@ from .cgroup import (
 )
 from .observer import JsonlObserver, Observer, SimulatedObserver
 from .router import Router, RouterConfig
+from .scope import cpuset_cpu_count
 from .verification import VerificationConfig
 
 
@@ -61,7 +62,10 @@ def router_config_from_profile(profile: dict) -> RouterConfig:
 
 
 def router_from_profile(profile: dict) -> Router:
-    return Router(router_config_from_profile(profile))
+    return Router(
+        router_config_from_profile(profile),
+        effective_cpus=cpuset_cpu_count(profile.get("cpuset")),
+    )
 
 
 def degradation_from_profile(profile: dict) -> DegradationController:

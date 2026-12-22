@@ -8,6 +8,64 @@ import unittest
 from agent.models import Status
 
 
+from agent.models import Observation, Status
+
+
+class TestObservationRunqSamples(unittest.TestCase):
+    def test_missing_runq_samples_defaults_to_none(self) -> None:
+        obs = Observation.from_dict(
+            {
+                "ts": 1,
+                "window_ms": 1000,
+                "util": 0.5,
+                "nr_running": 2.0,
+                "runq_p99_us": 800.0,
+                "wakeup_rate": 100.0,
+                "ctx_switch_rate": 200.0,
+                "psi_cpu_some": 0.1,
+                "psi_io_some": 0.0,
+            }
+        )
+        self.assertIsNone(obs.runq_samples)
+
+    def test_runq_samples_present_is_parsed(self) -> None:
+        obs = Observation.from_dict(
+            {
+                "ts": 1,
+                "window_ms": 1000,
+                "util": 0.5,
+                "nr_running": 2.0,
+                "runq_p99_us": 800.0,
+                "runq_samples": 240,
+                "wakeup_rate": 100.0,
+                "ctx_switch_rate": 200.0,
+                "psi_cpu_some": 0.1,
+                "psi_io_some": 0.0,
+            }
+        )
+        self.assertEqual(obs.runq_samples, 240)
+        self.assertEqual(obs.to_dict()["runq_samples"], 240)
+
+    def test_runq_samples_omitted_from_dict_when_none(self) -> None:
+        obs = Observation(
+            ts=1,
+            util=0.5,
+            nr_running=2.0,
+            runq_p99_us=800.0,
+            wakeup_rate=100.0,
+            ctx_switch_rate=200.0,
+            psi_cpu_some=0.1,
+            psi_io_some=0.0,
+        )
+        self.assertNotIn("runq_samples", obs.to_dict())
+
+    def test_runq_samples_rejects_invalid(self) -> None:
+        with self.assertRaises(ValueError):
+            Observation(ts=1, util=0.5, runq_samples=-1)
+        with self.assertRaises(ValueError):
+            Observation(ts=1, util=0.5, runq_samples=1.5)
+
+
 class TestStatusFromDict(unittest.TestCase):
     def test_valid_payload(self) -> None:
         status = Status.from_dict(

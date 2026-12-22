@@ -118,16 +118,32 @@ class TestObservationValidation(unittest.TestCase):
     def test_ranges_and_window(self) -> None:
         errors = validate_observation_dict(
             observation(
-                window_ms=500,
+                window_ms=0,
                 util=1.2,
                 psi_cpu_some=-0.1,
                 wakeup_rate=-1,
             )
         )
-        self.assertIn("window_ms must be 1000", errors)
+        self.assertIn("window_ms must be a positive integer", errors)
         self.assertIn("util must be within [0, 1]", errors)
         self.assertIn("psi_cpu_some must be within [0, 1]", errors)
         self.assertIn("wakeup_rate must be >= 0", errors)
+
+    def test_measured_window_is_accepted(self) -> None:
+        for window_ms in (999, 1000, 1001, 1003):
+            self.assertEqual(
+                validate_observation_dict(observation(window_ms=window_ms)), []
+            )
+
+    def test_runq_samples_matches_observer_semantics(self) -> None:
+        self.assertEqual(validate_observation_dict(observation(runq_samples=0)), [])
+        self.assertEqual(validate_observation_dict(observation(runq_samples=240)), [])
+        self.assertEqual(validate_observation_dict(observation(runq_samples=None)), [])
+        for invalid in (-1, 1.5, "240", True):
+            self.assertIn(
+                "runq_samples must be null or a non-negative integer",
+                validate_observation_dict(observation(runq_samples=invalid)),
+            )
 
     def test_non_finite_numbers_are_rejected(self) -> None:
         errors = validate_observation_dict(

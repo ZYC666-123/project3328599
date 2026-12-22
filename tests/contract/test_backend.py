@@ -197,6 +197,15 @@ class TestMockBackend(BackendContract, unittest.TestCase):
         self.assertTrue(backend.apply("scx_rusty", {}).ok)
         self.assertFalse(backend.status().fallback)
 
+    def test_watchdog_fallback_is_preserved_by_unload(self) -> None:
+        backend = MockBackend(switch_ms=0)
+        self.assertTrue(backend.apply("scx_simple", {}).ok)
+        backend.inject_fallback()
+        backend.unload()
+        status = backend.status()
+        self.assertEqual(status.state, "disabled")
+        self.assertTrue(status.fallback)
+
 
 class TestMockBackendSwitching(unittest.TestCase):
     def test_apply_during_switch_is_busy(self) -> None:

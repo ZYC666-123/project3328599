@@ -1,11 +1,15 @@
 # 联调接口契约（INTERFACE）
 
-版本：v0.6 · 2026-12-14 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
+版本：v0.7 · 2026-12-21 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
 （新增 `rollback` trigger 与运行摘要 `rollbacks` 字段）；v0.3 明确同策略 no-op 不计入
 成功切换，并新增可选的 `noops` / `learning_updates` 摘要字段；v0.4 为 `verification`
 增加可选 `score`，并支持 `learning.reward_mode=binary|graded`；v0.5 将运行摘要升为
 schema `0.2`，新增 `data_quality` 数据可信度块；v0.6 明确 SIGTERM/SIGINT 优雅停止、
-默认摘要路径与退出码。均为向后兼容增量。
+默认摘要路径与退出码；v0.7 观测契约新增可选 `runq_samples` 字段，`window_ms` 改为实测
+窗口长度（约 1000 的正整数），并明确 `util` 为整机口径、由 B 用 `cgroups[].usage_us`
+与有效 CPU 数计算 workload 利用率（缺测不得按 0 处理）；真实 scx 后端 `unload` 保留
+已观察到的 fallback 与事件日志（mock `PolicyBackend` 待 A 同步）。
+均为向后兼容增量。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
 
@@ -70,6 +74,13 @@ A 不改 `agent/` 与 `tests/contract/`。**
 {"ok": true, "state": "disabled"}
 ```
 
+### 策略名 `default`（回退默认调度器）
+
+B 侧 `policy_map` 中的 `default` 值映射为 `POST /unload`，恢复 `disabled`（内核默认调度类）。
+A 侧真实 `ScxBackend` 已补 sysfs 回读（`state=disabled` 且 `ops` 为空才返回成功），并保留
+已观察到的 fallback 与事件日志；仍需在 L2-bare 验证「正常卸载 / watchdog 先回退 / 外部调度器
+占用」三类场景后，B 才启用 `default` 候选。在此之前 `default` 不进 `policy_map`。
+
 ### 错误码（必须结构化，禁止返回裸字符串）
 
 | code | 含义 | Agent 侧动作 |
@@ -89,7 +100,8 @@ A 不改 `agent/` 与 `tests/contract/`。**
 3. **失败可回滚**：`apply` 失败后 policy_service 必须恢复切换前策略，或回到 `disabled`；
    `/status` 必须如实反映最终状态。
 4. **watchdog 可观测**：scx watchdog 踢掉调度器后，`/status.fallback` 置 `true`，
-   且该状态保持到下一次成功 `apply` 或 `unload`。
+   且该状态保持到下一次成功 `apply`；真实 scx 后端在 `unload` 后保留已观察到的 fallback
+   与事件日志（mock `PolicyBackend` 仍需同步，完成后更新契约测试）。
 
 ### 时序
 
@@ -117,7 +129,7 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 
 ```json
 {"ts": 1796000000123, "window_ms": 1000, "util": 0.72, "nr_running": 3.1,
- "runq_p99_us": 820, "wakeup_rate": 1200, "ctx_switch_rate": 9800,
+ "runq_p99_us": 820, "runq_samples": 240, "wakeup_rate": 1200, "ctx_switch_rate": 9800,
  "psi_cpu_some": 0.34, "psi_io_some": 0.05,
  "cgroups": [{"name": "web", "weight": 100, "usage_us": 740000}]}
 ```
@@ -125,15 +137,25 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 | 字段 | 类型 | 语义 |
 | --- | --- | --- |
 | `ts` | int | 窗口结束时刻，epoch 毫秒（同一台机器用 `CLOCK_MONOTONIC` 换算，见 §4） |
-| `window_ms` | int | 聚合窗口长度，固定 1000 |
-| `util` | float [0,1] | 窗口内 CPU 利用率 |
+| `window_ms` | int | 实测聚合窗口长度（毫秒），正整数，约 1000；读取/调度开销可能使其略大于 1000 |
+| `util` | float [0,1] | 窗口内 **整机** CPU 利用率（`/proc/stat` 首个聚合 `cpu` 行，全部逻辑 CPU） |
 | `nr_running` | float | 平均可运行任务数 |
-| `runq_p99_us` | float | runnable latency（唤醒到首次运行）p99，微秒 |
+| `runq_p99_us` | float | runnable latency（唤醒到首次运行）p99，微秒；1–99 个有效样本时 p99 等于最大值 |
+| `runq_samples` | int | 可选：窗口内 runq 有效样本数，用于判断 p99 低置信窗口；`0` = 本窗口未采到有效样本（此时 `runq_p99_us=0`）；缺失/`null`=未知，**不得视为 0** |
 | `wakeup_rate` | float | 每秒唤醒次数 |
 | `ctx_switch_rate` | float | 每秒上下文切换次数 |
 | `psi_cpu_some` | float [0,1] | `/proc/pressure/cpu` 的 some avg10 |
 | `psi_io_some` | float [0,1] | `/proc/pressure/io` 的 some avg10 |
 | `cgroups` | array | 受管 cgroup 的 `cpu.weight` 与 `usage_us` |
+
+### 2.1 workload 利用率（cpuset/cgroup 口径）
+
+`util` 保持整机口径不动；workload 利用率由 B 侧用 `cgroups[].usage_us` 与有效 CPU 数
+计算：`workload_util = usage_us / (window_ms * 1000 * effective_cpus)`，`effective_cpus`
+为该 workload 实际绑定的 CPU 数（来自 env-fingerprint 的 cpuset）。**缺测（`cgroups` 为空或
+`usage_us` 缺失）不得按 0 处理**：该窗口标记为缺测，规则侧跳过或降级，不参与分类，
+待 A 补齐 workload cgroup 归属后以补采数据验证。旧日志（无 `cgroups`/`runq_samples`）
+仍可按旧口径回放。
 
 ## 3. 决策日志（B 侧产出，C 侧只读消费）
 
@@ -251,7 +273,7 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 ```
 
 覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
-切换期间状态（`enabling` + 并发 `E_BUSY`）、fallback 透传与清除（apply/unload）、
+切换期间状态（`enabling` + 并发 `E_BUSY`）、fallback 透传以及 apply 清除 / 真实 scx unload 保留、
 `E_NOT_SUPPORTED` 与 `E_LOAD_FAIL` 失败回滚。切换、fallback 与错误码用例会自动以
 临时 socket 启动 `kernel/policy_service/server.py`（`--switch-ms` / `--fallback-on-start`
 / `--unsupported` / `--fail-policy`），无需预先手动起服务；设置 `ACE_POLICY_SOCK` 时，
@@ -262,7 +284,7 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 A 的采集器落盘后、C 的评测脚本消费前，先用 B 侧校验器检查 JSONL：
 
 ```bash
-# 观测流：字段、类型、范围、window_ms=1000、ts 严格递增
+# 观测流：字段、类型、范围、window_ms 为正整数、ts 严格递增
 python3 -m agent.cli validate observations /var/lib/ace/observations.jsonl
 
 # 决策日志：字段、trigger 分支、apply/degradation 结构、features 完整性

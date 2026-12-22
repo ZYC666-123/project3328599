@@ -38,6 +38,16 @@ class TestClassification(unittest.TestCase):
         self.assertEqual(self.router.classify(mid, LoadClass.MIXED), LoadClass.MIXED)
         self.assertEqual(self.router.classify(mid, LoadClass.THROUGHPUT), LoadClass.THROUGHPUT)
 
+    def test_idle_requires_low_runq(self) -> None:
+        # util 低于 idle 阈值但 runq_p99 高于 latency_enter_us 时不应判 idle。
+        busy_wait = obs(1000, util=0.05, nr=2, p99=9000)
+        self.assertEqual(self.router.classify(busy_wait, LoadClass.MIXED), LoadClass.MIXED)
+
+    def test_latency_requires_util_floor(self) -> None:
+        # runq 高但 util 低于 idle_enter_util 时不应判 latency（整机不忙、局部等待）。
+        low_util_wait = obs(1000, util=0.05, nr=2, p99=9000)
+        self.assertEqual(self.router.classify(low_util_wait, LoadClass.MIXED), LoadClass.MIXED)
+
 
 class TestDecisionRules(unittest.TestCase):
     def setUp(self) -> None:

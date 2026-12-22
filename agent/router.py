@@ -9,6 +9,7 @@ from typing import Iterable
 
 from .learning import ContextualBandit, LearningConfig
 from .models import Observation
+from .scope import WorkloadScopeConfig, workload_util
 
 
 class LoadClass(str, Enum):
@@ -40,6 +41,7 @@ class RouterConfig:
     idle_exit_util: float = 0.20
     policy_map: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_POLICY_MAP))
     learning: LearningConfig = field(default_factory=LearningConfig)
+    workload_scope: WorkloadScopeConfig = field(default_factory=WorkloadScopeConfig)
 
     def __post_init__(self) -> None:
         missing = sorted(set(_DEFAULT_POLICY_MAP) - set(self.policy_map))
@@ -79,6 +81,7 @@ class RouterConfig:
             idle_enter_util=float(hysteresis.get("idle_enter_util", cls.idle_enter_util)),
             idle_exit_util=float(hysteresis.get("idle_exit_util", cls.idle_exit_util)),
             learning=LearningConfig.from_dict(data.get("learning")),
+            workload_scope=WorkloadScopeConfig.from_dict(data.get("workload_scope")),
         )
         policy_map = data.get("policy_map") or {}
         if policy_map:
@@ -104,9 +107,15 @@ class Decision:
 class Router:
     """Rule state machine: classify → confirm N windows → respect min dwell → switch."""
 
-    def __init__(self, config: RouterConfig | None = None, current: LoadClass = LoadClass.MIXED):
+    def __init__(
+        self,
+        config: RouterConfig | None = None,
+        current: LoadClass = LoadClass.MIXED,
+        effective_cpus: int | None = None,
+    ):
         self.config = config or RouterConfig()
         self.current = current
+        self.effective_cpus = effective_cpus
         self.learning = ContextualBandit(self.config.learning)
         self._available_policies: set[str] | None = None
         self._pending: LoadClass | None = None
@@ -118,10 +127,24 @@ class Router:
         current = self.current if current is None else current
         config = self.config
 
+        util = observation.util
+        if config.workload_scope.enabled:
+            scoped = workload_util(
+                observation,
+                effective_cpus=self.effective_cpus,
+                cgroup_name=config.workload_scope.cgroup_name,
+            )
+            if scoped is None:
+                # 缺测不按 0 处理：跳过本窗口分类，保持当前类。
+                return current
+            util = scoped
+
         idle_threshold = (
             config.idle_exit_util if current is LoadClass.IDLE else config.idle_enter_util
         )
-        if observation.util < idle_threshold:
+        # IDLE 需要"整机不忙"且"无排队延迟"同时成立；仅利用率低但 runq 高时不应判
+        # idle（例如 mixed 的 sysbench 单跑阶段，整机 util ~3% 但局部线程等待 9–20ms）。
+        if util < idle_threshold and observation.runq_p99_us < config.latency_enter_us:
             return LoadClass.IDLE
 
         throughput_threshold = (
@@ -130,7 +153,7 @@ class Router:
             else config.throughput_enter_util
         )
         if (
-            observation.util >= throughput_threshold
+            util >= throughput_threshold
             and observation.nr_running >= config.throughput_min_running
         ):
             return LoadClass.THROUGHPUT
@@ -140,7 +163,11 @@ class Router:
             if current is LoadClass.LATENCY
             else config.latency_enter_us
         )
-        if observation.runq_p99_us >= latency_threshold and observation.util < config.latency_max_util:
+        if (
+            observation.runq_p99_us >= latency_threshold
+            and util < config.latency_max_util
+            and util >= config.idle_enter_util
+        ):
             return LoadClass.LATENCY
 
         return LoadClass.MIXED
