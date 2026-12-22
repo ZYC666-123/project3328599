@@ -8,7 +8,7 @@ schema `0.2`，新增 `data_quality` 数据可信度块；v0.6 明确 SIGTERM/SI
 默认摘要路径与退出码；v0.7 观测契约新增可选 `runq_samples` 字段，`window_ms` 改为实测
 窗口长度（约 1000 的正整数），并明确 `util` 为整机口径、由 B 用 `cgroups[].usage_us`
 与有效 CPU 数计算 workload 利用率（缺测不得按 0 处理）；真实 scx 后端 `unload` 保留
-已观察到的 fallback 与事件日志（mock `PolicyBackend` 待 A 同步）。
+已观察到的 fallback 与事件日志。mock 策略服务同步保留 fallback。
 均为向后兼容增量。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
@@ -66,7 +66,7 @@ A 不改 `agent/` 与 `tests/contract/`。**
 ```
 
 `state` ∈ `disabled | enabling | enabled | disabling`。
-`fallback=true` 表示内核 watchdog 已踢掉调度器，Agent 必须立即重决策（进入降级模式）。
+`fallback=true` 表示策略服务已观察到调度器异常回退。Agent 在本次运行第一次读到该标志时进入降级模式，包括新启动 Agent 的首次有效观测。降级持续到该次运行结束。
 
 ### POST /unload
 
@@ -100,8 +100,8 @@ A 侧真实 `ScxBackend` 已补 sysfs 回读（`state=disabled` 且 `ops` 为空
 3. **失败可回滚**：`apply` 失败后 policy_service 必须恢复切换前策略，或回到 `disabled`；
    `/status` 必须如实反映最终状态。
 4. **watchdog 可观测**：scx watchdog 踢掉调度器后，`/status.fallback` 置 `true`，
-   且该状态保持到下一次成功 `apply`；真实 scx 后端在 `unload` 后保留已观察到的 fallback
-   与事件日志（mock `PolicyBackend` 仍需同步，完成后更新契约测试）。
+   且同一服务进程内该状态保持到下一次成功加载策略。真实 scx 与 mock 后端均在
+   `unload` 后保留已观察到的 fallback，真实 scx 同时保留事件日志。
 
 ### 时序
 
@@ -273,7 +273,7 @@ ACE_POLICY_SOCK=/run/ace/policy.sock python3 -m unittest tests.contract.test_bac
 ```
 
 覆盖：策略列表结构、apply 成功、apply 幂等、非法参数、unload、status 字段、
-切换期间状态（`enabling` + 并发 `E_BUSY`）、fallback 透传以及 apply 清除 / 真实 scx unload 保留、
+切换期间状态（`enabling` + 并发 `E_BUSY`）、fallback 透传以及 成功 apply 清除 / unload 保留、
 `E_NOT_SUPPORTED` 与 `E_LOAD_FAIL` 失败回滚。切换、fallback 与错误码用例会自动以
 临时 socket 启动 `kernel/policy_service/server.py`（`--switch-ms` / `--fallback-on-start`
 / `--unsupported` / `--fail-policy`），无需预先手动起服务；设置 `ACE_POLICY_SOCK` 时，

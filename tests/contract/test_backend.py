@@ -299,13 +299,34 @@ class TestRealPolicyServiceFallback(unittest.TestCase):
             self.assertFalse(status.fallback)
             self.assertEqual(status.state, "enabled")
 
-    def test_fallback_is_cleared_by_unload(self) -> None:
+    def test_fallback_is_preserved_by_unload_and_cleared_by_apply(self) -> None:
         with PolicyServiceProcess(
             "--switch-ms", "0", "--fallback-on-start"
         ) as service:
             backend = HttpBackend(f"unix://{service.path}", timeout=3.0)
             self.assertTrue(backend.status().fallback)
             backend.unload()
+            status = backend.status()
+            self.assertEqual(status.state, "disabled")
+            self.assertTrue(status.fallback)
+            result = backend.apply("scx_simple", {})
+            self.assertTrue(result.ok, result.error)
+            self.assertFalse(backend.status().fallback)
+
+    def test_failed_apply_preserves_fallback(self) -> None:
+        with PolicyServiceProcess(
+            "--switch-ms", "0", "--fallback-on-start", "--fail-policy", "scx_rusty"
+        ) as service:
+            backend = HttpBackend(f"unix://{service.path}", timeout=3.0)
+            self.assertTrue(backend.status().fallback)
+            failed = backend.apply("scx_rusty", {})
+            self.assertFalse(failed.ok)
+            assert failed.error is not None
+            self.assertEqual(failed.error["code"], ErrorCode.LOAD_FAIL.value)
+            status = backend.status()
+            self.assertEqual(status.state, "disabled")
+            self.assertTrue(status.fallback)
+            self.assertTrue(backend.apply("scx_simple", {}).ok)
             self.assertFalse(backend.status().fallback)
 
 
