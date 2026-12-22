@@ -30,3 +30,16 @@ test "$(cat /sys/kernel/sched_ext/state)" = disabled
 ```
 
 若某步失败，记录现场状态，由服务所有者调用 unload 并核对 disabled。L2-bare 加载、时限、watchdog、参数化切换及三类 workload 性能均待现场验证。#17 跟踪验收结果。
+
+### 固定时间片诊断
+
+在仓库根目录执行 `python3 kernel/scx_ace/fixed_trial.py` 只打印计划。候选包括默认调度、Simple、Rusty 和 scx_ace 的 1、2、4、8、16 ms 时间片。每次只改时间片，保持 preempt_us=0、affinity=none。GET /policies 中 scx_ace 的 params_schema.x-ace-presets 提供具体参数。Agent 可按需使用原有 /apply 和参数对象，默认调度仍走 /unload。此改动不改变 L2 路由或启用开关。
+
+裸机确认 #17 验收通过后，在独占服务、无其他控制器、内核初始 disabled 的条件下运行。使用有套接字访问权限的普通用户执行可信的前台负载。下面只是单线程示例，正式对照需要保持相同亲和性、工作集和计时区间。脚本不负责设置绑核或管理 cgroup。
+
+```bash
+python3 kernel/scx_ace/fixed_trial.py --trial default --output baseline-01 -- sysbench cpu --threads=1 --time=10 run
+python3 kernel/scx_ace/fixed_trial.py --trial slice-4ms --output ace4-01 -- sysbench cpu --threads=1 --time=10 run
+```
+
+输出为新目录中的 trial.json 和 workload.log。脚本在工作负载前后核对服务和 sysfs，默认组不会发起切换。加载成功后，即使负载失败也尝试卸载并检查恢复。无法取得 apply 响应时所有权不明，停止后由服务所有者查状态。超时只管理直接子进程，不要使用会留下后台任务的命令。中断、回退、核验异常或没有完整成功记录的轮次不能计入性能结果。另存内核日志、版本、二进制哈希与 CPU 配置。所有试跑标记 formal=false。

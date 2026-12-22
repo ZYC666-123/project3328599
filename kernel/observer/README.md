@@ -104,3 +104,15 @@ sudo python3 -m agent.cli validate observations "$capture/observations.jsonl"
 ```
 
 `util` 来自整机统计。`runq_samples` 为该窗口成功进入用户态统计的等待样本数，零表示窗口没有有效样本。旧记录缺少该字段表示未知。`cgroups[].usage_us` 为所标 cgroup 的窗口用量增量。回放时仅使用有效用量窗，分母使用实测 `window_ms × 1000 × effective_cpus`。本试验的 scope 用量包含启动器与辅助进程，按整个 scope 解读。
+
+### 目标 CPU 集合与 PSI 的可用性
+
+沿用原有字段。每个窗口的两端读取受管目录的 `cpuset.cpus.effective` 与 /proc/stat。仅当集合一致、计数单调且每个目标 CPU 有有效增量时，增加以下整组字段。缺失时请跳过这些特征。
+
+- `cpuset_count` 是有效逻辑 CPU 数。
+- `cpu_util_max`、`cpu_util_p95` 为各逻辑 CPU 忙碌率的最大值与最近秩 P95，范围 0 到 1。idle 与 iowait 计为空闲。16 个核的最近秩 P95 等于最大值。
+- `busy_cpu_count` 是忙碌率至少 90% 的逻辑 CPU 数。
+
+这些值包含同核其他任务的活动。目标任务本身的用量仍取 cgroups[].usage_us。每条记录还有 `psi_cpu_available`、`psi_io_available`，为 false 时原有对应 PSI 零值只是兼容占位。旧数据没有标志时可用性未知。Agent 的特征读取和分类规则由 B 侧另行接入。
+
+在本目录独立测试统计逻辑可运行 `cc -std=c11 -Wall -Wextra -Werror tests/cpu_window_test.c -o /tmp/ace-cpu-test && /tmp/ace-cpu-test`。完整构建仍需 libbpf、内核 BTF 与原 Makefile 的工具链。分发 observer.c 时一并携带 cpu_window.h。

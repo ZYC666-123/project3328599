@@ -7,14 +7,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scx_backend import ScxBackend
+from scx_backend import ScxBackend, ace_schema, _normalize_params
 
 POLICIES = (
     {"name":"scx_simple","version":"1.0","switch_cost_ms":500,"params_schema":{}},
     {"name":"scx_rusty","version":"1.0","switch_cost_ms":300,"params_schema":{}},
     {"name":"scx_lavd","version":"1.0","switch_cost_ms":400,"params_schema":{}},
     {"name":"scx_bpfland","version":"1.0","switch_cost_ms":350,"params_schema":{}},
-    {"name":"scx_ace","version":"0.1","switch_cost_ms":450,"params_schema":{}},
+    {"name":"scx_ace","version":"0.1","switch_cost_ms":450,"params_schema":ace_schema()},
 )
 POLICY_NAMES = {p["name"] for p in POLICIES}
 MAX_BODY_BYTES, MAX_SWITCH_MS = 1024 * 1024, 3000
@@ -54,9 +54,11 @@ class PolicyBackend:
         if not isinstance(params, dict):
             return error("E_PARAM", "params must be a JSON object")
         try:
+            if policy == "scx_ace":
+                params = _normalize_params(policy, params)
             canonical = json.dumps(params, sort_keys=True, separators=(",",":"), ensure_ascii=False, allow_nan=False)
-        except (TypeError, ValueError):
-            return error("E_PARAM", "params must contain valid JSON values")
+        except (TypeError, ValueError) as exc:
+            return error("E_PARAM", str(exc))
         key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         with self._lock:
             if not self._supported:
