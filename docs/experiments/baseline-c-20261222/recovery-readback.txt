@@ -1,0 +1,11 @@
+2026-12-22T17:49:08+08:00
+6.6.0-132.0.0.111.oe2403sp3.x86_64
+eb8d6da9-5b34-4939-af4d-3be991498dac
+sched_ext unavailable (expected on stock 6.6)
+0
+inactive
+inactive
+active
+active
+active
+  13190 grep            grep -E [s]cx_|[n]ginx|[r]edis-server|[r]edis-benchmark|[s]ysbench|ace-stock-
