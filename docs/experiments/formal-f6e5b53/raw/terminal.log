@@ -1,0 +1,10 @@
+CHECK f6e5b532579d16d8cacefc246a74523d77c6804c 159
+OUTPUT /mnt/d/ace-out/formal-ri6a4_yq 
+LOCAL /var/tmp/ace-formal-mk8f0go2
+RUNNING a reps=5; no automatic retry
+RUNNING b reps=5; no automatic retry
+RUNNING adaptive reps=5; no automatic retry
+MATRIX COMPLETE
+LAST_HARNESS_RC 0 ERRORS [] 
+ZIP /mnt/d/ace-out/formal-ri6a4_yq.zip
+MATRIX_RC=0

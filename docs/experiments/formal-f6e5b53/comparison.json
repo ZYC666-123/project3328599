@@ -1,0 +1,2049 @@
+{
+  "schema_version": "0.1",
+  "expected_reps": 5,
+  "expected_profile": "l2-bare",
+  "verdict": "COMPLETE",
+  "included": [
+    {
+      "path": "results/20261221-173035-l2-bare-latency-a-eevdf",
+      "workload": "latency",
+      "mode": "a"
+    },
+    {
+      "path": "results/20261221-173035-l2-bare-mixed-a-eevdf",
+      "workload": "mixed",
+      "mode": "a"
+    },
+    {
+      "path": "results/20261221-173035-l2-bare-throughput-a-eevdf",
+      "workload": "throughput",
+      "mode": "a"
+    },
+    {
+      "path": "results/20261221-174313-l2-bare-latency-b-scx_rusty",
+      "workload": "latency",
+      "mode": "b"
+    },
+    {
+      "path": "results/20261221-174313-l2-bare-mixed-b-scx_rusty",
+      "workload": "mixed",
+      "mode": "b"
+    },
+    {
+      "path": "results/20261221-174313-l2-bare-throughput-b-scx_rusty",
+      "workload": "throughput",
+      "mode": "b"
+    },
+    {
+      "path": "results/20261221-175553-l2-bare-latency-adaptive",
+      "workload": "latency",
+      "mode": "adaptive"
+    },
+    {
+      "path": "results/20261221-175553-l2-bare-mixed-adaptive",
+      "workload": "mixed",
+      "mode": "adaptive"
+    },
+    {
+      "path": "results/20261221-175553-l2-bare-throughput-adaptive",
+      "workload": "throughput",
+      "mode": "adaptive"
+    }
+  ],
+  "excluded": [],
+  "missing": [],
+  "errors": [],
+  "warnings": [
+    "adaptive latency quality=warn: ['15699 backlog records skipped', '15770 backlog records skipped', '15840 backlog records skipped', '15911 backlog records skipped', '15982 backlog records skipped']",
+    "adaptive mixed quality=warn: ['16114 backlog records skipped', '16185 backlog records skipped', '16256 backlog records skipped', '16327 backlog records skipped', '16397 backlog records skipped']",
+    "adaptive throughput quality=warn: ['timestamp coverage 0.947 below 0.95', '1 timestamp gaps (max 2001 ms)', '16055 backlog records skipped', '16073 backlog records skipped', '16083 backlog records skipped', '16093 backlog records skipped', '16103 backlog records skipped']"
+  ],
+  "cells": {
+    "latency": {
+      "a": {
+        "path": "results/20261221-173035-l2-bare-latency-a-eevdf",
+        "metrics": {
+          "error_rate": {
+            "median": 0.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "p50_us": {
+            "median": 819.0,
+            "iqr": 15.0,
+            "n": 5,
+            "values": [
+              821.0,
+              819.0,
+              806.0,
+              836.0,
+              801.0
+            ]
+          },
+          "p999_us": {
+            "median": 1968.47,
+            "iqr": 10.759999999999991,
+            "n": 5,
+            "values": [
+              1964.47,
+              1975.99,
+              1975.23,
+              1968.47,
+              1924.7
+            ]
+          },
+          "p99_us": {
+            "median": 1779.4,
+            "iqr": 7.2000000000000455,
+            "n": 5,
+            "values": [
+              1781.4,
+              1773.4,
+              1787.4,
+              1779.4,
+              1774.2
+            ]
+          },
+          "requests": {
+            "median": 149992.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              149992,
+              149992,
+              149992,
+              149992,
+              149992
+            ]
+          },
+          "socket_timeout_count": {
+            "median": 0.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "a-eevdf",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": null
+      },
+      "adaptive": {
+        "path": "results/20261221-175553-l2-bare-latency-adaptive",
+        "metrics": {
+          "error_rate": {
+            "median": 0.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "p50_us": {
+            "median": 864.0,
+            "iqr": 12.0,
+            "n": 5,
+            "values": [
+              852.0,
+              872.0,
+              864.0,
+              846.0,
+              864.0
+            ]
+          },
+          "p999_us": {
+            "median": 1985.35,
+            "iqr": 7.529999999999973,
+            "n": 5,
+            "values": [
+              1995.7,
+              1991.47,
+              1985.35,
+              1983.94,
+              1968.94
+            ]
+          },
+          "p99_us": {
+            "median": 1807.8,
+            "iqr": 11.0,
+            "n": 5,
+            "values": [
+              1817.0,
+              1807.8,
+              1805.6,
+              1816.6,
+              1796.4
+            ]
+          },
+          "requests": {
+            "median": 149992.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              149992,
+              149992,
+              149992,
+              149992,
+              149992
+            ]
+          },
+          "socket_timeout_count": {
+            "median": 0.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "adaptive",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": {
+          "reportable": true,
+          "switch_count": 1,
+          "degradation_rate": 0.0,
+          "degraded": false,
+          "failed": 0,
+          "data_quality": "warn",
+          "data_quality_reasons": [
+            "15699 backlog records skipped",
+            "15770 backlog records skipped",
+            "15840 backlog records skipped",
+            "15911 backlog records skipped",
+            "15982 backlog records skipped"
+          ]
+        }
+      },
+      "b": {
+        "path": "results/20261221-174313-l2-bare-latency-b-scx_rusty",
+        "metrics": {
+          "error_rate": {
+            "median": 0.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "p50_us": {
+            "median": 796.0,
+            "iqr": 15.0,
+            "n": 5,
+            "values": [
+              786.0,
+              801.0,
+              781.0,
+              801.0,
+              796.0
+            ]
+          },
+          "p999_us": {
+            "median": 1979.7,
+            "iqr": 25.939999999999827,
+            "n": 5,
+            "values": [
+              1992.11,
+              1954.82,
+              1979.7,
+              1994.76,
+              1966.17
+            ]
+          },
+          "p99_us": {
+            "median": 1809.8,
+            "iqr": 11.799999999999955,
+            "n": 5,
+            "values": [
+              1809.8,
+              1806.2,
+              1818.0,
+              1803.2,
+              1818.4
+            ]
+          },
+          "requests": {
+            "median": 149992.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              149992,
+              149992,
+              149989,
+              149992,
+              149992
+            ]
+          },
+          "socket_timeout_count": {
+            "median": 0.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "b-scx_rusty",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": null
+      }
+    },
+    "mixed": {
+      "a": {
+        "path": "results/20261221-173035-l2-bare-mixed-a-eevdf",
+        "metrics": {
+          "ctx_switch_count": {
+            "median": 841281.0,
+            "iqr": 44917.0,
+            "n": 5,
+            "values": [
+              902883,
+              841281,
+              881868,
+              820342,
+              836951
+            ]
+          },
+          "elapsed_s": {
+            "median": 60.01,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              60.01,
+              60.01,
+              60.01,
+              60.01,
+              60.01
+            ]
+          },
+          "redis_elapsed_s": {
+            "median": 18.35,
+            "iqr": 0.120000000000001,
+            "n": 5,
+            "values": [
+              18.41,
+              18.35,
+              18.42,
+              18.25,
+              18.29
+            ]
+          },
+          "redis_p50_us": {
+            "median": 239.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              239.0,
+              239.0,
+              239.0,
+              239.0,
+              239.0
+            ]
+          },
+          "throughput_eps": {
+            "median": 109397.23,
+            "iqr": 286.6600000000035,
+            "n": 5,
+            "values": [
+              109146.48,
+              109433.14,
+              109086.95,
+              109853.9,
+              109397.23
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "a-eevdf",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": null
+      },
+      "adaptive": {
+        "path": "results/20261221-175553-l2-bare-mixed-adaptive",
+        "metrics": {
+          "ctx_switch_count": {
+            "median": 1037516.0,
+            "iqr": 58964.0,
+            "n": 5,
+            "values": [
+              1039504,
+              1128587,
+              980540,
+              971210,
+              1037516
+            ]
+          },
+          "elapsed_s": {
+            "median": 60.01,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              60.01,
+              60.01,
+              60.01,
+              60.01,
+              60.01
+            ]
+          },
+          "redis_elapsed_s": {
+            "median": 19.05,
+            "iqr": 0.05999999999999872,
+            "n": 5,
+            "values": [
+              19.06,
+              19.18,
+              18.98,
+              19.0,
+              19.05
+            ]
+          },
+          "redis_p50_us": {
+            "median": 247.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              247.0,
+              247.0,
+              247.0,
+              247.0,
+              247.0
+            ]
+          },
+          "throughput_eps": {
+            "median": 104832.8,
+            "iqr": 518.1100000000006,
+            "n": 5,
+            "values": [
+              104832.8,
+              104123.28,
+              105385.18,
+              105252.08,
+              104733.97
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "adaptive",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": {
+          "reportable": true,
+          "switch_count": 1,
+          "degradation_rate": 0.0,
+          "degraded": false,
+          "failed": 0,
+          "data_quality": "warn",
+          "data_quality_reasons": [
+            "16114 backlog records skipped",
+            "16185 backlog records skipped",
+            "16256 backlog records skipped",
+            "16327 backlog records skipped",
+            "16397 backlog records skipped"
+          ]
+        }
+      },
+      "b": {
+        "path": "results/20261221-174313-l2-bare-mixed-b-scx_rusty",
+        "metrics": {
+          "ctx_switch_count": {
+            "median": 917686.0,
+            "iqr": 22224.0,
+            "n": 5,
+            "values": [
+              1019107,
+              869339,
+              895647,
+              917871,
+              917686
+            ]
+          },
+          "elapsed_s": {
+            "median": 60.01,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              60.01,
+              60.01,
+              60.01,
+              60.01,
+              60.01
+            ]
+          },
+          "redis_elapsed_s": {
+            "median": 19.05,
+            "iqr": 0.14999999999999858,
+            "n": 5,
+            "values": [
+              19.32,
+              19.05,
+              18.92,
+              18.94,
+              19.09
+            ]
+          },
+          "redis_p50_us": {
+            "median": 247.0,
+            "iqr": 8.0,
+            "n": 5,
+            "values": [
+              255.0,
+              255.0,
+              247.0,
+              247.0,
+              247.0
+            ]
+          },
+          "throughput_eps": {
+            "median": 105042.02,
+            "iqr": 1705.9800000000105,
+            "n": 5,
+            "values": [
+              102838.34,
+              103391.23,
+              105042.02,
+              105097.21,
+              105108.27
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "b-scx_rusty",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": null
+      }
+    },
+    "throughput": {
+      "a": {
+        "path": "results/20261221-173035-l2-bare-throughput-a-eevdf",
+        "metrics": {
+          "cpu_busy_cores": {
+            "median": 15.62,
+            "iqr": 0.009999999999999787,
+            "n": 5,
+            "values": [
+              15.63,
+              15.62,
+              15.62,
+              15.61,
+              15.58
+            ]
+          },
+          "cpu_util": {
+            "median": 49.26,
+            "iqr": 0.03999999999999915,
+            "n": 5,
+            "values": [
+              49.27,
+              49.26,
+              49.26,
+              49.22,
+              49.12
+            ]
+          },
+          "cpuset_cores": {
+            "median": 16.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              16,
+              16,
+              16,
+              16,
+              16
+            ]
+          },
+          "duration_s": {
+            "median": 9.029,
+            "iqr": 0.0129999999999999,
+            "n": 5,
+            "values": [
+              9.015,
+              9.023,
+              9.029,
+              9.036,
+              9.046
+            ]
+          },
+          "jobs": {
+            "median": 16.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              16,
+              16,
+              16,
+              16,
+              16
+            ]
+          },
+          "total_cores": {
+            "median": 32.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              32,
+              32,
+              32,
+              32,
+              32
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "a-eevdf",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": null
+      },
+      "adaptive": {
+        "path": "results/20261221-175553-l2-bare-throughput-adaptive",
+        "metrics": {
+          "cpu_busy_cores": {
+            "median": 15.64,
+            "iqr": 0.009999999999999787,
+            "n": 5,
+            "values": [
+              15.63,
+              15.65,
+              15.64,
+              15.63,
+              15.64
+            ]
+          },
+          "cpu_util": {
+            "median": 49.29,
+            "iqr": 0.030000000000001137,
+            "n": 5,
+            "values": [
+              49.18,
+              49.29,
+              49.3,
+              49.26,
+              49.29
+            ]
+          },
+          "cpuset_cores": {
+            "median": 16.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              16,
+              16,
+              16,
+              16,
+              16
+            ]
+          },
+          "duration_s": {
+            "median": 9.042,
+            "iqr": 0.009000000000000341,
+            "n": 5,
+            "values": [
+              9.05,
+              9.039,
+              9.042,
+              9.048,
+              9.039
+            ]
+          },
+          "jobs": {
+            "median": 16.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              16,
+              16,
+              16,
+              16,
+              16
+            ]
+          },
+          "total_cores": {
+            "median": 32.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              32,
+              32,
+              32,
+              32,
+              32
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "adaptive",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": {
+          "reportable": true,
+          "switch_count": 1,
+          "degradation_rate": 0.0,
+          "degraded": false,
+          "failed": 0,
+          "data_quality": "warn",
+          "data_quality_reasons": [
+            "timestamp coverage 0.947 below 0.95",
+            "1 timestamp gaps (max 2001 ms)",
+            "16055 backlog records skipped",
+            "16073 backlog records skipped",
+            "16083 backlog records skipped",
+            "16093 backlog records skipped",
+            "16103 backlog records skipped"
+          ]
+        }
+      },
+      "b": {
+        "path": "results/20261221-174313-l2-bare-throughput-b-scx_rusty",
+        "metrics": {
+          "cpu_busy_cores": {
+            "median": 15.63,
+            "iqr": 0.02999999999999936,
+            "n": 5,
+            "values": [
+              15.63,
+              15.62,
+              15.63,
+              15.66,
+              15.68
+            ]
+          },
+          "cpu_util": {
+            "median": 49.18,
+            "iqr": 0.10000000000000142,
+            "n": 5,
+            "values": [
+              49.18,
+              49.16,
+              49.17,
+              49.27,
+              49.34
+            ]
+          },
+          "cpuset_cores": {
+            "median": 16.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              16,
+              16,
+              16,
+              16,
+              16
+            ]
+          },
+          "duration_s": {
+            "median": 9.044,
+            "iqr": 0.009999999999999787,
+            "n": 5,
+            "values": [
+              9.044,
+              9.046,
+              9.049,
+              9.036,
+              9.034
+            ]
+          },
+          "jobs": {
+            "median": 16.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              16,
+              16,
+              16,
+              16,
+              16
+            ]
+          },
+          "total_cores": {
+            "median": 32.0,
+            "iqr": 0.0,
+            "n": 5,
+            "values": [
+              32,
+              32,
+              32,
+              32,
+              32
+            ]
+          }
+        },
+        "fingerprint": {
+          "kernel": "6.12.119",
+          "distro": "openEuler 24.03 (LTS-SP3)",
+          "cpuset": "0-15",
+          "profile": "l2-bare",
+          "policy_or_adaptive": "b-scx_rusty",
+          "cpu_governor": "performance",
+          "cpu_turbo": "off",
+          "scx_version": "scx_rusty: 1.0.10-gc0d26f97 x86_64-unknown-linux-gnu",
+          "system_state": {
+            "irqbalance_active": "active",
+            "thp_enabled": "always",
+            "tuned_profile": "throughput-performance"
+          },
+          "nginx_config": {
+            "config_path": "/var/tmp/ace-formal-mk8f0go2/nginx.conf",
+            "config_sha256": "3af481078e3f0466f571b1bd011c45fdffa1e9740497ba35a2383189ffc06eea",
+            "worker_processes": "1"
+          }
+        },
+        "adaptive": null
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "workload": "latency",
+      "metric": "error_rate",
+      "modes": {
+        "a": {
+          "median": 0.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "b": {
+          "median": 0.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "adaptive": {
+          "median": 0.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": null
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": null,
+          "better_than_a": false,
+          "beyond_baseline_iqr": false,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": null,
+          "better_than_a": false,
+          "beyond_baseline_iqr": false,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "latency",
+      "metric": "p50_us",
+      "modes": {
+        "a": {
+          "median": 819.0,
+          "iqr": 15.0,
+          "n": 5,
+          "values": [
+            821.0,
+            819.0,
+            806.0,
+            836.0,
+            801.0
+          ]
+        },
+        "b": {
+          "median": 796.0,
+          "iqr": 15.0,
+          "n": 5,
+          "values": [
+            786.0,
+            801.0,
+            781.0,
+            801.0,
+            796.0
+          ]
+        },
+        "adaptive": {
+          "median": 864.0,
+          "iqr": 12.0,
+          "n": 5,
+          "values": [
+            852.0,
+            872.0,
+            864.0,
+            846.0,
+            864.0
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 15.0,
+        "relative_iqr": 0.018315
+      },
+      "comparisons": {
+        "b": {
+          "delta": -23.0,
+          "pct": -2.81,
+          "better_than_a": true,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 15.0
+        },
+        "adaptive": {
+          "delta": 45.0,
+          "pct": 5.49,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 15.0
+        }
+      }
+    },
+    {
+      "workload": "latency",
+      "metric": "p999_us",
+      "modes": {
+        "a": {
+          "median": 1968.47,
+          "iqr": 10.759999999999991,
+          "n": 5,
+          "values": [
+            1964.47,
+            1975.99,
+            1975.23,
+            1968.47,
+            1924.7
+          ]
+        },
+        "b": {
+          "median": 1979.7,
+          "iqr": 25.939999999999827,
+          "n": 5,
+          "values": [
+            1992.11,
+            1954.82,
+            1979.7,
+            1994.76,
+            1966.17
+          ]
+        },
+        "adaptive": {
+          "median": 1985.35,
+          "iqr": 7.529999999999973,
+          "n": 5,
+          "values": [
+            1995.7,
+            1991.47,
+            1985.35,
+            1983.94,
+            1968.94
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 10.759999999999991,
+        "relative_iqr": 0.005466
+      },
+      "comparisons": {
+        "b": {
+          "delta": 11.230000000000018,
+          "pct": 0.57,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 10.759999999999991
+        },
+        "adaptive": {
+          "delta": 16.87999999999988,
+          "pct": 0.86,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 10.759999999999991
+        }
+      }
+    },
+    {
+      "workload": "latency",
+      "metric": "p99_us",
+      "modes": {
+        "a": {
+          "median": 1779.4,
+          "iqr": 7.2000000000000455,
+          "n": 5,
+          "values": [
+            1781.4,
+            1773.4,
+            1787.4,
+            1779.4,
+            1774.2
+          ]
+        },
+        "b": {
+          "median": 1809.8,
+          "iqr": 11.799999999999955,
+          "n": 5,
+          "values": [
+            1809.8,
+            1806.2,
+            1818.0,
+            1803.2,
+            1818.4
+          ]
+        },
+        "adaptive": {
+          "median": 1807.8,
+          "iqr": 11.0,
+          "n": 5,
+          "values": [
+            1817.0,
+            1807.8,
+            1805.6,
+            1816.6,
+            1796.4
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 7.2000000000000455,
+        "relative_iqr": 0.004046
+      },
+      "comparisons": {
+        "b": {
+          "delta": 30.399999999999864,
+          "pct": 1.71,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 7.2000000000000455
+        },
+        "adaptive": {
+          "delta": 28.399999999999864,
+          "pct": 1.6,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 7.2000000000000455
+        }
+      }
+    },
+    {
+      "workload": "latency",
+      "metric": "requests",
+      "modes": {
+        "a": {
+          "median": 149992.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            149992,
+            149992,
+            149992,
+            149992,
+            149992
+          ]
+        },
+        "b": {
+          "median": 149992.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            149992,
+            149992,
+            149989,
+            149992,
+            149992
+          ]
+        },
+        "adaptive": {
+          "median": 149992.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            149992,
+            149992,
+            149992,
+            149992,
+            149992
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": 0.0
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "latency",
+      "metric": "socket_timeout_count",
+      "modes": {
+        "a": {
+          "median": 0.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "b": {
+          "median": 0.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "adaptive": {
+          "median": 0.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": null
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": null,
+          "better_than_a": false,
+          "beyond_baseline_iqr": false,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": null,
+          "better_than_a": false,
+          "beyond_baseline_iqr": false,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "throughput",
+      "metric": "cpu_busy_cores",
+      "modes": {
+        "a": {
+          "median": 15.62,
+          "iqr": 0.009999999999999787,
+          "n": 5,
+          "values": [
+            15.63,
+            15.62,
+            15.62,
+            15.61,
+            15.58
+          ]
+        },
+        "b": {
+          "median": 15.63,
+          "iqr": 0.02999999999999936,
+          "n": 5,
+          "values": [
+            15.63,
+            15.62,
+            15.63,
+            15.66,
+            15.68
+          ]
+        },
+        "adaptive": {
+          "median": 15.64,
+          "iqr": 0.009999999999999787,
+          "n": 5,
+          "values": [
+            15.63,
+            15.65,
+            15.64,
+            15.63,
+            15.64
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.009999999999999787,
+        "relative_iqr": 0.00064
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.010000000000001563,
+          "pct": 0.06,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.009999999999999787
+        },
+        "adaptive": {
+          "delta": 0.02000000000000135,
+          "pct": 0.13,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.009999999999999787
+        }
+      }
+    },
+    {
+      "workload": "throughput",
+      "metric": "cpu_util",
+      "modes": {
+        "a": {
+          "median": 49.26,
+          "iqr": 0.03999999999999915,
+          "n": 5,
+          "values": [
+            49.27,
+            49.26,
+            49.26,
+            49.22,
+            49.12
+          ]
+        },
+        "b": {
+          "median": 49.18,
+          "iqr": 0.10000000000000142,
+          "n": 5,
+          "values": [
+            49.18,
+            49.16,
+            49.17,
+            49.27,
+            49.34
+          ]
+        },
+        "adaptive": {
+          "median": 49.29,
+          "iqr": 0.030000000000001137,
+          "n": 5,
+          "values": [
+            49.18,
+            49.29,
+            49.3,
+            49.26,
+            49.29
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.03999999999999915,
+        "relative_iqr": 0.000812
+      },
+      "comparisons": {
+        "b": {
+          "delta": -0.0799999999999983,
+          "pct": -0.16,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.03999999999999915
+        },
+        "adaptive": {
+          "delta": 0.030000000000001137,
+          "pct": 0.06,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.03999999999999915
+        }
+      }
+    },
+    {
+      "workload": "throughput",
+      "metric": "cpuset_cores",
+      "modes": {
+        "a": {
+          "median": 16.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            16,
+            16,
+            16,
+            16,
+            16
+          ]
+        },
+        "b": {
+          "median": 16.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            16,
+            16,
+            16,
+            16,
+            16
+          ]
+        },
+        "adaptive": {
+          "median": 16.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            16,
+            16,
+            16,
+            16,
+            16
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": 0.0
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "throughput",
+      "metric": "duration_s",
+      "modes": {
+        "a": {
+          "median": 9.029,
+          "iqr": 0.0129999999999999,
+          "n": 5,
+          "values": [
+            9.015,
+            9.023,
+            9.029,
+            9.036,
+            9.046
+          ]
+        },
+        "b": {
+          "median": 9.044,
+          "iqr": 0.009999999999999787,
+          "n": 5,
+          "values": [
+            9.044,
+            9.046,
+            9.049,
+            9.036,
+            9.034
+          ]
+        },
+        "adaptive": {
+          "median": 9.042,
+          "iqr": 0.009000000000000341,
+          "n": 5,
+          "values": [
+            9.05,
+            9.039,
+            9.042,
+            9.048,
+            9.039
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0129999999999999,
+        "relative_iqr": 0.00144
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.015000000000000568,
+          "pct": 0.17,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 0.0129999999999999
+        },
+        "adaptive": {
+          "delta": 0.0129999999999999,
+          "pct": 0.14,
+          "better_than_a": false,
+          "beyond_baseline_iqr": false,
+          "baseline_a_iqr": 0.0129999999999999
+        }
+      }
+    },
+    {
+      "workload": "throughput",
+      "metric": "jobs",
+      "modes": {
+        "a": {
+          "median": 16.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            16,
+            16,
+            16,
+            16,
+            16
+          ]
+        },
+        "b": {
+          "median": 16.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            16,
+            16,
+            16,
+            16,
+            16
+          ]
+        },
+        "adaptive": {
+          "median": 16.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            16,
+            16,
+            16,
+            16,
+            16
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": 0.0
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "throughput",
+      "metric": "total_cores",
+      "modes": {
+        "a": {
+          "median": 32.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            32,
+            32,
+            32,
+            32,
+            32
+          ]
+        },
+        "b": {
+          "median": 32.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            32,
+            32,
+            32,
+            32,
+            32
+          ]
+        },
+        "adaptive": {
+          "median": 32.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            32,
+            32,
+            32,
+            32,
+            32
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": 0.0
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "mixed",
+      "metric": "ctx_switch_count",
+      "modes": {
+        "a": {
+          "median": 841281.0,
+          "iqr": 44917.0,
+          "n": 5,
+          "values": [
+            902883,
+            841281,
+            881868,
+            820342,
+            836951
+          ]
+        },
+        "b": {
+          "median": 917686.0,
+          "iqr": 22224.0,
+          "n": 5,
+          "values": [
+            1019107,
+            869339,
+            895647,
+            917871,
+            917686
+          ]
+        },
+        "adaptive": {
+          "median": 1037516.0,
+          "iqr": 58964.0,
+          "n": 5,
+          "values": [
+            1039504,
+            1128587,
+            980540,
+            971210,
+            1037516
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 44917.0,
+        "relative_iqr": 0.053391
+      },
+      "comparisons": {
+        "b": {
+          "delta": 76405.0,
+          "pct": 9.08,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 44917.0
+        },
+        "adaptive": {
+          "delta": 196235.0,
+          "pct": 23.33,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 44917.0
+        }
+      }
+    },
+    {
+      "workload": "mixed",
+      "metric": "elapsed_s",
+      "modes": {
+        "a": {
+          "median": 60.01,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            60.01,
+            60.01,
+            60.01,
+            60.01,
+            60.01
+          ]
+        },
+        "b": {
+          "median": 60.01,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            60.01,
+            60.01,
+            60.01,
+            60.01,
+            60.01
+          ]
+        },
+        "adaptive": {
+          "median": 60.01,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            60.01,
+            60.01,
+            60.01,
+            60.01,
+            60.01
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": 0.0
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 0.0,
+          "pct": 0.0,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "mixed",
+      "metric": "redis_elapsed_s",
+      "modes": {
+        "a": {
+          "median": 18.35,
+          "iqr": 0.120000000000001,
+          "n": 5,
+          "values": [
+            18.41,
+            18.35,
+            18.42,
+            18.25,
+            18.29
+          ]
+        },
+        "b": {
+          "median": 19.05,
+          "iqr": 0.14999999999999858,
+          "n": 5,
+          "values": [
+            19.32,
+            19.05,
+            18.92,
+            18.94,
+            19.09
+          ]
+        },
+        "adaptive": {
+          "median": 19.05,
+          "iqr": 0.05999999999999872,
+          "n": 5,
+          "values": [
+            19.06,
+            19.18,
+            18.98,
+            19.0,
+            19.05
+          ]
+        }
+      },
+      "direction": "context",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.120000000000001,
+        "relative_iqr": 0.00654
+      },
+      "comparisons": {
+        "b": {
+          "delta": 0.6999999999999993,
+          "pct": 3.81,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.120000000000001
+        },
+        "adaptive": {
+          "delta": 0.6999999999999993,
+          "pct": 3.81,
+          "better_than_a": null,
+          "beyond_baseline_iqr": null,
+          "baseline_a_iqr": 0.120000000000001
+        }
+      }
+    },
+    {
+      "workload": "mixed",
+      "metric": "redis_p50_us",
+      "modes": {
+        "a": {
+          "median": 239.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            239.0,
+            239.0,
+            239.0,
+            239.0,
+            239.0
+          ]
+        },
+        "b": {
+          "median": 247.0,
+          "iqr": 8.0,
+          "n": 5,
+          "values": [
+            255.0,
+            255.0,
+            247.0,
+            247.0,
+            247.0
+          ]
+        },
+        "adaptive": {
+          "median": 247.0,
+          "iqr": 0.0,
+          "n": 5,
+          "values": [
+            247.0,
+            247.0,
+            247.0,
+            247.0,
+            247.0
+          ]
+        }
+      },
+      "direction": "lower",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 0.0,
+        "relative_iqr": 0.0
+      },
+      "comparisons": {
+        "b": {
+          "delta": 8.0,
+          "pct": 3.35,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 0.0
+        },
+        "adaptive": {
+          "delta": 8.0,
+          "pct": 3.35,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 0.0
+        }
+      }
+    },
+    {
+      "workload": "mixed",
+      "metric": "throughput_eps",
+      "modes": {
+        "a": {
+          "median": 109397.23,
+          "iqr": 286.6600000000035,
+          "n": 5,
+          "values": [
+            109146.48,
+            109433.14,
+            109086.95,
+            109853.9,
+            109397.23
+          ]
+        },
+        "b": {
+          "median": 105042.02,
+          "iqr": 1705.9800000000105,
+          "n": 5,
+          "values": [
+            102838.34,
+            103391.23,
+            105042.02,
+            105097.21,
+            105108.27
+          ]
+        },
+        "adaptive": {
+          "median": 104832.8,
+          "iqr": 518.1100000000006,
+          "n": 5,
+          "values": [
+            104832.8,
+            104123.28,
+            105385.18,
+            105252.08,
+            104733.97
+          ]
+        }
+      },
+      "direction": "higher",
+      "noise_floor": {
+        "source": "baseline_a_iqr",
+        "iqr": 286.6600000000035,
+        "relative_iqr": 0.00262
+      },
+      "comparisons": {
+        "b": {
+          "delta": -4355.209999999992,
+          "pct": -3.98,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 286.6600000000035
+        },
+        "adaptive": {
+          "delta": -4564.429999999993,
+          "pct": -4.17,
+          "better_than_a": false,
+          "beyond_baseline_iqr": true,
+          "baseline_a_iqr": 286.6600000000035
+        }
+      }
+    }
+  ]
+}

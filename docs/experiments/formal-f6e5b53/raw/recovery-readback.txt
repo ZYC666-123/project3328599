@@ -1,0 +1,14 @@
+=== recovery readback ===
+2026-12-21T18:10:43+08:00
+63309a71-ee52-4bf3-ae4e-c6ca8bc5cb73
+disabled
+sched_ext root/ops absent
+0
+active
+active
+active
+  13292 scx_ops_enable_ [scx_ops_enable_helper]
+Name:	scx_ops_enable_helper
+State:	S (sleeping)
+Pid:	13292
+Kthread:	1
