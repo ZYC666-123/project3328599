@@ -91,7 +91,7 @@ class PolicyBackend:
         with self._lock:
             if self._state in ("enabling","disabling"):
                 return error("E_BUSY", "policy service is switching")
-            if self._state == "disabled" and not self._fallback:
+            if self._state == "disabled":
                 return {"ok":True,"state":"disabled"}
             delay = self._switch_ms
             if delay > MAX_SWITCH_MS:
@@ -102,7 +102,6 @@ class PolicyBackend:
         with self._lock:
             self._state,self._ops = "disabled",None
             self._params,self._params_key,self._enabled_at = {},None,None
-            self._fallback = False
         return {"ok":True,"state":"disabled"}
 
     def inject_fallback(self):

@@ -43,13 +43,18 @@ class PolicyBackendTests(unittest.TestCase):
         self.assertEqual(b.status()["ops"],"scx_rusty")
         self.assertEqual(b.status()["state"],"enabled")
     def test_fallback_lifecycle(self):
-        b=PolicyBackend(switch_ms=0,fallback_on_start=True)
+        b=PolicyBackend(switch_ms=0,fail_policies={"scx_rusty"},fallback_on_start=True)
         self.assertTrue(b.status()["fallback"])
         self.assertTrue(b.apply("scx_simple",{})["ok"])
         self.assertFalse(b.status()["fallback"])
         b.inject_fallback()
         self.assertTrue(b.status()["fallback"])
-        self.assertTrue(b.unload()["ok"])
+        for _ in range(2):
+            self.assertEqual(b.unload(), {"ok":True,"state":"disabled"})
+            self.assertTrue(b.status()["fallback"])
+        self.assertEqual(b.apply("scx_rusty",{})["error"]["code"], "E_LOAD_FAIL")
+        self.assertTrue(b.status()["fallback"])
+        self.assertTrue(b.apply("scx_simple",{})["ok"])
         self.assertFalse(b.status()["fallback"])
 
 class HttpContractTests(unittest.TestCase):
