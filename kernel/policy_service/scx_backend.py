@@ -558,13 +558,15 @@ class ScxBackend:
                 return _error("E_BUSY", "policy service is switching")
             if self._external_active:
                 return _error("E_BUSY", "refusing to unload a scheduler owned by another process")
-            if self._proc is None:
-                self._fallback = False
-                self._state = "disabled"
-                return {"ok": True, "state": "disabled"}
-            if not self._stop_owned_locked(reason=reason):
+            if self._proc is not None and not self._stop_owned_locked(reason=reason):
                 return _error("E_BUSY", "sched_ext did not detach; scheduler remains owned")
-            self._fallback = False
+            state, ops = self._kernel_state(), self._kernel_ops()
+            if state != "disabled" or ops is not None:
+                self._event("unload_not_confirmed", reason=reason, state=state, ops=ops)
+                return _error("E_BUSY", "kernel did not confirm default scheduling")
+            self._state = "disabled"
+            self._event("unload_confirmed", reason=reason, state=state, ops=ops,
+                        fallback=self._fallback)
             return {"ok": True, "state": "disabled"}
 
     def close(self) -> None:

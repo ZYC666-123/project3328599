@@ -56,10 +56,51 @@ python3 -m agent.cli validate observations /var/lib/ace/observations.jsonl
 ```
 
 预期：
-- 每秒新增一行，`window_ms=1000`，`ts` 严格递增；
+- 每秒新增一行，`window_ms` 通常约为 1000，记录实测窗口时长，`ts` 严格递增；
 - 所有数值字段类型/范围符合 `docs/interface.md §2`；
 - `runq_p99_us` 是由 wakeup 到首次 sched_switch 的样本分布计算，而非合成值；
-- `cgroups` 每项含 `name`、`weight`、`usage_us`；
+- `cgroups` 每项含 `name`、`weight`、`usage_us`；首次、读取失败后首窗和计数回退窗口省略该项；
 - 校验命令 exit code 为 0。
 
 `make` 与 schema 单测不替代目标机 BPF attach 验收。请在 openEuler 24.03-LTS-SP3 / Linux 6.12.119 目标机保存 `uname -r`、BTF hash、服务日志和 JSONL 校验输出；不要把运行期 JSONL 或二进制提交到仓库。
+
+## 分核补充诊断
+
+补采按 `formal=false` 归档。以下需要 L2-bare 独占窗口。使用同一 checkout 中的 Observer 和 mixed 诊断脚本。先构建 Observer，并确认数据机已配置分核诊断依赖。
+
+终端一在仓库根目录建立独立 scope。该 scope 包含测试启动器、受测进程及其辅助进程，Observer 在终端二运行。用现场拓扑确认两个 CPU 集合无 SMT 兄弟交叉。
+
+```bash
+make -C kernel/observer all
+sudo systemd-run --scope --unit=ace-workload.scope --slice=system.slice \
+  --property=AllowedCPUs=0-15 bash
+cat /proc/self/cgroup
+cat /sys/fs/cgroup/system.slice/ace-workload.scope/cpuset.cpus.effective
+```
+
+终端二进入同一仓库根目录并建立新文件，保持 Observer 运行。
+
+```bash
+capture=$(mktemp -d /tmp/ace-observer-diag.XXXXXX)
+printf '%s\n' "$capture"
+sudo kernel/observer/ace-observer --output "$capture/observations.jsonl" \
+  --cgroup-root /sys/fs/cgroup/system.slice/ace-workload.scope
+```
+
+终端一先预检再执行一次，保留输出的诊断 ZIP。
+
+```bash
+cgroup=/system.slice/ace-workload.scope
+python3 -IBS kernel/policy_service/mixed_ab.py --check \
+  --server-cpus=0-7 --client-cpus=8-15 --workload-cgroup "$cgroup"
+python3 -IBS kernel/policy_service/mixed_ab.py --run \
+  --server-cpus=0-7 --client-cpus=8-15 --workload-cgroup "$cgroup"
+```
+
+结束后用 Ctrl+C 停止终端二中的 Observer。回传诊断 ZIP、终端一的 cgroup 和有效 CPU 集合、Observer 输出及以下校验结果。
+
+```bash
+sudo python3 -m agent.cli validate observations "$capture/observations.jsonl"
+```
+
+`util` 来自整机统计。`runq_samples` 为该窗口成功进入用户态统计的等待样本数，零表示窗口没有有效样本。旧记录缺少该字段表示未知。`cgroups[].usage_us` 为所标 cgroup 的窗口用量增量。回放时仅使用有效用量窗，分母使用实测 `window_ms × 1000 × effective_cpus`。本试验的 scope 用量包含启动器与辅助进程，按整个 scope 解读。

@@ -427,12 +427,9 @@ int main(int argc, char **argv)
                            ? current_wakeups - previous_wakeups : current_wakeups;
         switch_delta = current_switches >= previous_switches
                            ? current_switches - previous_switches : current_switches;
-        usage_delta = 0;
-        if (current_has_cgroup && have_cgroup) {
-            usage_delta = current_cgroup_usage >= previous_cgroup_usage
-                              ? current_cgroup_usage - previous_cgroup_usage
-                              : current_cgroup_usage;
-        }
+        bool usage_valid = current_has_cgroup && have_cgroup &&
+                           current_cgroup_usage >= previous_cgroup_usage;
+        usage_delta = usage_valid ? current_cgroup_usage - previous_cgroup_usage : 0;
         latency_p99 = percentile_99_us(&samples);
         psi_cpu = read_psi_avg10("/proc/pressure/cpu");
         psi_io = read_psi_avg10("/proc/pressure/io");
@@ -446,14 +443,15 @@ int main(int argc, char **argv)
         ts_ms = (uint64_t)((epoch_offset_ns + (__s64)timespec_ns(&monotonic)) / 1000000LL);
 
         fprintf(output,
-                "{\"ts\":%" PRIu64 ",\"window_ms\":1000,\"util\":%.4f,"
-                "\"nr_running\":%.3f,\"runq_p99_us\":%" PRIu64 ","
+                "{\"ts\":%" PRIu64 ",\"window_ms\":%" PRIu64 ",\"util\":%.4f,"
+                "\"nr_running\":%.3f,\"runq_p99_us\":%" PRIu64 ",\"runq_samples\":%zu,"
                 "\"wakeup_rate\":%.1f,\"ctx_switch_rate\":%.1f,"
                 "\"psi_cpu_some\":%.4f,\"psi_io_some\":%.4f,\"cgroups\":[",
-                (uint64_t)ts_ms, util, nr_running, (uint64_t)latency_p99,
+                (uint64_t)ts_ms, (uint64_t)(elapsed_seconds * 1000.0 + 0.5),
+                util, nr_running, (uint64_t)latency_p99, samples.length,
                 wakeup_rate, ctx_switch_rate, psi_cpu, psi_io);
 
-        if (current_has_cgroup) {
+        if (usage_valid) {
             fputs("{\"name\":", output);
             write_json_string(output, current_cgroup_name);
             fprintf(output, ",\"weight\":%u,\"usage_us\":%" PRIu64 "}",
