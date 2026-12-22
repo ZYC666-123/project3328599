@@ -8,6 +8,7 @@ the server CLI.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -34,6 +35,18 @@ _ACE_PROPERTIES = {
     "preempt_us": {"type": "integer", "minimum": 0, "maximum": 50000, "default": 0},
     "affinity": {"type": "string", "enum": ["none", "llc"], "default": "none"},
 }
+
+
+def ace_schema():
+    # Concrete parameter sets, not additional executable names or router defaults.
+    return {
+        "type": "object", "properties": copy.deepcopy(_ACE_PROPERTIES),
+        "additionalProperties": False,
+        "x-ace-presets": {
+            f"slice-{ms}ms": {"slice_us": ms * 1000, "preempt_us": 0, "affinity": "none"}
+            for ms in (1, 2, 4, 8, 16)
+        },
+    }
 
 
 def _normalize_params(policy, params):
@@ -192,8 +205,7 @@ class ScxBackend:
                         "name": name,
                         "version": meta["version"],
                         "switch_cost_ms": meta["switch_cost_ms"],
-                        "params_schema": {"type": "object", "properties": _ACE_PROPERTIES,
-                                          "additionalProperties": False} if name == "scx_ace" else {},
+                        "params_schema": ace_schema() if name == "scx_ace" else {},
                     }
                 )
         return result

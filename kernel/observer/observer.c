@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "observer.skel.h"
+#include "cpu_window.h"
 
 #define DEFAULT_OUTPUT "/var/lib/ace/observations.jsonl"
 #define DEFAULT_CGROUP_ROOT "/sys/fs/cgroup/ace.slice"
@@ -94,7 +95,7 @@ static __u64 percentile_99_us(struct latency_samples *samples)
     return samples->values[index] / 1000ULL;
 }
 
-static int read_proc_snapshot(struct proc_snapshot *snapshot)
+static int read_proc_snapshot(struct proc_snapshot *snapshot, struct cpu_ticks *ticks, int count)
 {
     FILE *file = fopen("/proc/stat", "r");
     char line[512];
@@ -103,6 +104,8 @@ static int read_proc_snapshot(struct proc_snapshot *snapshot)
 
     if (!file)
         return -errno;
+    if (ticks)
+        memset(ticks, 0, count * sizeof(*ticks));
     if (!fgets(line, sizeof(line), file)) {
         fclose(file);
         return -EIO;
@@ -119,6 +122,8 @@ static int read_proc_snapshot(struct proc_snapshot *snapshot)
     snapshot->procs_running = 0;
     while (fgets(line, sizeof(line), file)) {
         unsigned int value;
+        if (ticks && !strncmp(line, "cpu", 3))
+            record_ticks(ticks, count, line);
         if (sscanf(line, "procs_running %u", &value) == 1) {
             snapshot->procs_running = value;
             break;
@@ -128,29 +133,31 @@ static int read_proc_snapshot(struct proc_snapshot *snapshot)
     return 0;
 }
 
-static double read_psi_avg10(const char *path)
+static bool read_cpu_set(const char *root, struct cpu_ticks *ticks, int count)
+{
+    char path[4096], *line = NULL;
+    size_t size = 0;
+    if (snprintf(path, sizeof(path), "%s/cpuset.cpus.effective", root) >= (int)sizeof(path))
+        return false;
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return false;
+    bool ok = getline(&line, &size, file) > 0 && select_cpus(ticks, count, line);
+    free(line);
+    fclose(file);
+    return ok;
+}
+
+static bool read_psi_avg10(const char *path, double *value)
 {
     FILE *file = fopen(path, "r");
     char line[256];
-    double value = 0.0;
-
+    *value = 0.0;
     if (!file)
-        return 0.0;
-    while (fgets(line, sizeof(line), file)) {
-        char *field;
-        if (strncmp(line, "some ", 5) != 0)
-            continue;
-        field = strstr(line, "avg10=");
-        if (field)
-            value = strtod(field + 6, NULL) / 100.0;
-        break;
-    }
+        return false;
+    bool ok = fgets(line, sizeof(line), file) && psi_some(line, value);
     fclose(file);
-    if (value < 0.0)
-        return 0.0;
-    if (value > 1.0)
-        return 1.0;
-    return value;
+    return ok;
 }
 
 static int read_cgroup_usage(const char *root, char *name, size_t name_size,
@@ -291,6 +298,9 @@ int main(int argc, char **argv)
     __u64 current_wakeups = 0, current_switches = 0;
     __u64 previous_cgroup_usage = 0, current_cgroup_usage = 0;
     __u64 *per_cpu = NULL;
+    struct cpu_ticks *prev_ticks = NULL, *curr_ticks = NULL;
+    double *cpu_values = NULL;
+    bool prev_valid = false;
     unsigned int cgroup_weight = 0;
     char cgroup_name[256] = {0};
     bool have_cgroup = false;
@@ -351,7 +361,10 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     per_cpu = calloc((size_t)cpu_count, sizeof(*per_cpu));
-    if (!per_cpu)
+    prev_ticks = calloc(cpu_count, sizeof(*prev_ticks));
+    curr_ticks = calloc(cpu_count, sizeof(*curr_ticks));
+    cpu_values = calloc(cpu_count, sizeof(*cpu_values));
+    if (!per_cpu || !prev_ticks || !curr_ticks || !cpu_values)
         goto cleanup;
     counters_fd = bpf_map__fd(skeleton->maps.counters);
 
@@ -362,8 +375,10 @@ int main(int argc, char **argv)
     }
     epoch_offset_ns = (__s64)timespec_ns(&realtime) - (__s64)timespec_ns(&monotonic);
 
-    if (read_proc_snapshot(&previous_proc) != 0)
+    if (read_proc_snapshot(&previous_proc, prev_ticks, cpu_count) != 0)
         fprintf(stderr, "warning: cannot read /proc/stat; CPU utilization starts at zero\n");
+    else
+        prev_valid = read_cpu_set(cgroup_root, prev_ticks, cpu_count);
     read_counter(counters_fd, 0, cpu_count, per_cpu, &previous_wakeups);
     read_counter(counters_fd, 1, cpu_count, per_cpu, &previous_switches);
     have_cgroup = read_cgroup_usage(cgroup_root, cgroup_name, sizeof(cgroup_name),
@@ -393,7 +408,7 @@ int main(int argc, char **argv)
                 sleep_result = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL);
             } while (sleep_result == EINTR && running);
 
-            if (read_proc_snapshot(&current_proc) == 0) {
+            if (read_proc_snapshot(&current_proc, NULL, 0) == 0) {
                 running_sum += current_proc.procs_running;
                 running_samples++;
             }
@@ -402,8 +417,18 @@ int main(int argc, char **argv)
         if (!running)
             break;
 
-        if (read_proc_snapshot(&current_proc) != 0)
+        bool curr_valid = read_proc_snapshot(&current_proc, curr_ticks, cpu_count) == 0;
+        if (!curr_valid)
             current_proc = previous_proc;
+        else
+            curr_valid = read_cpu_set(cgroup_root, curr_ticks, cpu_count);
+        int busy = 0;
+        int valid = prev_valid && curr_valid ?
+            cpu_window(prev_ticks, curr_ticks, cpu_count, cpu_values, &busy) : 0;
+        struct cpu_ticks *tmp = prev_ticks;
+        prev_ticks = curr_ticks;
+        curr_ticks = tmp;
+        prev_valid = curr_valid;
         read_counter(counters_fd, 0, cpu_count, per_cpu, &current_wakeups);
         read_counter(counters_fd, 1, cpu_count, per_cpu, &current_switches);
         current_has_cgroup = read_cgroup_usage(cgroup_root, current_cgroup_name,
@@ -431,8 +456,8 @@ int main(int argc, char **argv)
                            current_cgroup_usage >= previous_cgroup_usage;
         usage_delta = usage_valid ? current_cgroup_usage - previous_cgroup_usage : 0;
         latency_p99 = percentile_99_us(&samples);
-        psi_cpu = read_psi_avg10("/proc/pressure/cpu");
-        psi_io = read_psi_avg10("/proc/pressure/io");
+        bool psi_cpu_ok = read_psi_avg10("/proc/pressure/cpu", &psi_cpu);
+        bool psi_io_ok = read_psi_avg10("/proc/pressure/io", &psi_io);
 
         clock_gettime(CLOCK_MONOTONIC, &monotonic);
         elapsed_seconds = (double)(timespec_ns(&monotonic) - timespec_ns(&window_start)) / 1000000000.0;
@@ -457,7 +482,13 @@ int main(int argc, char **argv)
             fprintf(output, ",\"weight\":%u,\"usage_us\":%" PRIu64 "}",
                     current_cgroup_weight, (uint64_t)usage_delta);
         }
-        fputs("]}\n", output);
+        fprintf(output, "],\"psi_cpu_available\":%s,\"psi_io_available\":%s",
+                psi_cpu_ok ? "true" : "false", psi_io_ok ? "true" : "false");
+        if (valid)
+            fprintf(output, ",\"cpuset_count\":%d,\"cpu_util_max\":%.4f,"
+                    "\"cpu_util_p95\":%.4f,\"busy_cpu_count\":%d",
+                    valid, cpu_values[valid - 1], cpu_values[valid - 1 - valid / 20], busy);
+        fputs("}\n", output);
         fflush(output);
 
         previous_proc = current_proc;
@@ -480,6 +511,9 @@ cleanup:
     if (skeleton)
         observer_bpf__destroy(skeleton);
     free(samples.values);
+    free(cpu_values);
+    free(prev_ticks);
+    free(curr_ticks);
     free(per_cpu);
     if (output)
         fclose(output);

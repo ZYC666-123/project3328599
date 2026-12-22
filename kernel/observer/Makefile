@@ -33,7 +33,7 @@ observer.bpf.o: observer.bpf.c vmlinux.h
 observer.skel.h: observer.bpf.o
 	$(BPFTOOL) gen skeleton $< > $@
 
-ace-observer: observer.c observer.skel.h
+ace-observer: observer.c cpu_window.h observer.skel.h
 	$(CC) $(USER_CFLAGS) $(LIBBPF_CFLAGS) -o $@ observer.c $(LIBBPF_LIBS) -lelf -lz
 
 install: ace-observer
