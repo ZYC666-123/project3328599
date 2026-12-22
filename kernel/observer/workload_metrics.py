@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Join workload measurements to Observer windows. No third-party dependencies."""
 import argparse
+from datetime import datetime
 from collections import defaultdict, deque
 import json
 import math
@@ -14,7 +15,7 @@ FINAL = re.compile(r"(GET|SET): ([\d.]+) requests per second, p50=([\d.]+) msec"
 
 def row(op, end, width, source, **fields):
     return dict(schema="ace.workload.v1", operation=op, ts=end, window_ms=width,
-                source=source, **fields)
+                source=source, decision_eligible=fields.pop("decision_eligible", False), **fields)
 
 
 def redis_events(chunks):
@@ -94,11 +95,135 @@ def request_windows(windows, samples):
             previous = ts
             event = next(events, None)
         for op, values in groups.items():
-            values.sort()
+            p50, p99 = percentiles(values)
             n = len(values)
             yield row(op, end, width, "client_completions", scope="window", estimated=False,
                       requests=n, throughput_req_s=n * 1000 / width,
-                      latency_p50_us=values[(n-1)//2], latency_p99_us=values[n-1-n//100])
+                      latency_p50_us=p50, latency_p99_us=p99)
+
+
+def percentiles(values):
+    values.sort()
+    n = len(values)
+    return values[(n - 1) // 2], values[n - 1 - n // 100]
+
+
+def integer(value, minimum=0):
+    return type(value) is int and value >= minimum
+
+
+def verified_windows(windows, records):
+    """One operation per stream. A client watermark closes each complete window."""
+    events = iter(records)
+    header = next(events, {})
+    op = header.get("operation")
+    start = header.get("start_ns")
+    run = header.get("run_id")
+    series = header.get("series_id")
+    if (header.get("type") != "start" or op not in ("GET", "SET", "HTTP")
+            or not isinstance(series, str) or not series.strip()
+            or not isinstance(run, str) or not run.strip() or not integer(start)):
+        raise ValueError("invalid request stream header")
+    previous = start
+    sealed = start
+    count = 0
+    for end, width in windows:
+        left, right = (end - width) * 1000000, end * 1000000
+        if right <= start:
+            continue
+        values = []
+        errors = 0
+        for event in events:
+            if event.get("type") == "close":
+                if (event.get("ts") != end or not integer(event.get("ts"))
+                        or not integer(event.get("completed")) or event["completed"] != count
+                        or not integer(event.get("dropped")) or event["dropped"] != 0):
+                    raise ValueError("incomplete or misaligned request window")
+                previous = sealed = right
+                break
+            ts, latency = event.get("completed_ns"), event.get("latency_us")
+            if (event.get("type") != "request" or not integer(ts) or not previous <= ts <= right
+                    or ts <= sealed
+                    or not integer(event.get("seq"), 1) or event["seq"] != count + 1
+                    or type(event.get("ok")) is not bool
+                    or event.get("operation", op) != op):
+                raise ValueError("invalid request sequence, timestamp or operation")
+            if event["ok"] and (type(latency) not in (int, float)
+                                or not math.isfinite(latency) or latency < 0):
+                raise ValueError("missing or invalid successful request latency")
+            previous = ts
+            count += 1
+            if ts > left:
+                if event["ok"]:
+                    values.append(latency)
+                else:
+                    errors += 1
+        else:
+            raise ValueError("missing final window close")
+        n = len(values)
+        p50, p99 = percentiles(values) if n else (None, None)
+        reasons = []
+        if start > left:
+            reasons.append("partial_start")
+        if errors:
+            reasons.append("request_errors")
+        if n < 100:
+            reasons.append("fewer_than_100_successes")
+        yield row(op, end, width, "verified_completions", scope="window",
+                  run_id=run, series_id=series, estimated=False, requests=n, errors=errors,
+                  throughput_req_s=n * 1000 / width, latency_p50_us=p50,
+                  latency_p99_us=p99, decision_eligible=not reasons, reasons=reasons)
+    if next(events, None) is not None:
+        raise ValueError("data beyond observation range")
+
+
+def build_result(data, build_id):
+    """Consume a successful eval/workloads/_emit.py result, not the CLI duration."""
+    m = data.get("metrics") or {}
+    duration = m.get("duration_s")
+    if (data.get("workload") != "throughput" or data.get("mode") != "real"
+            or data.get("measured") is not True or not build_id.strip()
+            or type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0
+            or not integer(m.get("jobs"), 1) or not integer(m.get("cpuset_cores"), 1)
+            or not data.get("cpuset") or not data.get("profile")):
+        raise ValueError("expected a measured, pinned, successful build")
+    finished = datetime.fromisoformat(data["finished_at"])
+    if finished.utcoffset() is None:
+        raise ValueError("finished_at must have a timezone")
+    return row("BUILD", int(finished.timestamp() * 1000), None, "make",
+               scope="run", estimated=False, decision_eligible=True,
+               build_id=build_id, jobs=m["jobs"], cpuset=data["cpuset"],
+               cpuset_cores=m["cpuset_cores"], profile=data["profile"],
+               baseline=data.get("baseline"), rep=data.get("rep"),
+               build_duration_s=duration, builds_per_s=1 / duration)
+
+
+def gain(reference, candidate, field):
+    """Positive is better. Caller must match environment and exposure to a policy."""
+    if field not in ("throughput_req_s", "latency_p99_us", "latency_p50_us", "builds_per_s"):
+        raise ValueError("unsupported reward metric")
+    keys = ["schema", "operation", "scope", "source"]
+    if field == "builds_per_s":
+        keys.extend(["build_id", "jobs", "cpuset", "cpuset_cores", "profile"])
+        expected = ("make", "run")
+        operations = ("BUILD",)
+    else:
+        keys.append("series_id")
+        expected = ("verified_completions", "window")
+        operations = ("GET", "SET", "HTTP")
+    if (reference.get("schema") != "ace.workload.v1"
+            or reference.get("operation") not in operations
+            or (reference.get("source"), reference.get("scope")) != expected):
+        raise ValueError("invalid source for field")
+    if any(reference.get(k) is None or reference[k] != candidate.get(k) for k in keys):
+        raise ValueError("incomparable results")
+    for record in (reference, candidate):
+        value = record.get(field)
+        if (record.get("decision_eligible") is not True or record.get("estimated") is not False
+                or type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
+            raise ValueError("ineligible result or invalid denominator")
+    delta = candidate[field] / reference[field] - 1
+    return -delta if field.startswith("latency_") else delta
 
 
 def http_summary(text, end, width):
@@ -129,13 +254,19 @@ def bounds(records):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("kind", choices=["redis", "requests", "wrk2"])
+    p.add_argument("kind", choices=["redis", "requests", "verified", "wrk2", "build"])
     p.add_argument("data", type=Path)
     p.add_argument("--observations", type=Path)
     p.add_argument("--end-ms", type=int)
     p.add_argument("--duration-ms", type=int)
+    p.add_argument("--build-id", help="fixed source + toolchain + build settings fingerprint")
     args = p.parse_args()
     with args.data.open(encoding="utf8") as data:
+        if args.kind == "build":
+            if not args.build_id:
+                p.error("supply --build-id")
+            print(json.dumps(build_result(json.load(data), args.build_id), allow_nan=False))
+            return
         if args.kind == "wrk2":
             if not args.end_ms or not args.duration_ms:
                 p.error("supply --end-ms and --duration-ms")
@@ -144,7 +275,7 @@ def main():
         if not args.observations:
             p.error("supply --observations")
         with args.observations.open(encoding="utf8") as observations:
-            join = redis_windows if args.kind == "redis" else request_windows
+            join = {"redis": redis_windows, "requests": request_windows, "verified": verified_windows}[args.kind]
             for metric in join(bounds(map(json.loads, observations)), map(json.loads, data)):
                 print(json.dumps(metric, allow_nan=False), flush=True)
 
