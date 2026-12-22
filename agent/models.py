@@ -7,6 +7,8 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 
+DEFAULT_POLICY = "default"
+
 
 class ErrorCode(str, Enum):
     NOT_SUPPORTED = "E_NOT_SUPPORTED"

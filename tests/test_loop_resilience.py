@@ -287,7 +287,7 @@ class TestLoopResilience(unittest.TestCase):
             record = records[0]
             self.assertEqual(record["load_class_from"], "mixed")
             self.assertEqual(record["load_class_to"], "mixed")
-            self.assertIsNone(record["policy_from"])
+            self.assertEqual(record["policy_from"], "default")
             self.assertEqual(record["policy_to"], "scx_rusty")
             result = replay(path, Router(RouterConfig.from_dict(
                 {"policy_map": {"mixed": "scx_rusty"}}
@@ -330,6 +330,75 @@ class TestLoopResilience(unittest.TestCase):
             )))
             self.assertEqual(result.total, 1)
             self.assertEqual(result.matched, 1)
+
+    def test_default_policy_switches_via_unload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decisions.jsonl"
+            config = RouterConfig.from_dict(
+                {"min_dwell_ms": 0, "confirm_windows": 1, "policy_map": {"mixed": "default"}}
+            )
+            backend = MockBackend(switch_ms=0)
+            self.assertTrue(backend.apply("scx_simple", {}).ok)
+            mixed = [
+                Observation(ts=1_700_000_000_000 + i * 1000, util=0.55,
+                            nr_running=3.5, runq_p99_us=1200)
+                for i in range(2)
+            ]
+            loop = AgentLoop(
+                backend=backend,
+                observer=ListObserver(mixed),
+                router=Router(config),
+                log=DecisionLog(path),
+                interval_ms=0,
+                echo=False,
+            )
+
+            stats = loop.run(steps=2, interval_s=0)
+
+            self.assertEqual(stats.decisions, 1)
+            self.assertEqual(stats.applied, 1)
+            self.assertEqual(stats.noops, 0)
+            self.assertEqual(stats.failed, 0)
+            self.assertEqual(backend.status().state, "disabled")
+            self.assertIsNone(backend.status().ops)
+            self.assertEqual(validate_decisions(path)["errors"], [])
+            record = next(iter(read_decisions(path)))
+            self.assertEqual(record["policy_from"], "scx_simple")
+            self.assertEqual(record["policy_to"], "default")
+            self.assertTrue(record["apply"]["ok"])
+            self.assertFalse(record["apply"]["noop"])
+
+    def test_default_policy_noop_when_already_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decisions.jsonl"
+            config = RouterConfig.from_dict(
+                {"min_dwell_ms": 0, "confirm_windows": 1, "policy_map": {"mixed": "default"}}
+            )
+            observations = [
+                Observation(ts=1_700_000_000_000 + i * 1000, util=0.55,
+                            nr_running=3.5, runq_p99_us=1200)
+                for i in range(2)
+            ]
+            loop = AgentLoop(
+                backend=MockBackend(switch_ms=0),
+                observer=ListObserver(observations),
+                router=Router(config),
+                log=DecisionLog(path),
+                interval_ms=0,
+                echo=False,
+            )
+
+            stats = loop.run(steps=2, interval_s=0)
+
+            self.assertEqual(stats.decisions, 1)
+            self.assertEqual(stats.applied, 0)
+            self.assertEqual(stats.noops, 1)
+            self.assertEqual(stats.failed, 0)
+            self.assertEqual(validate_decisions(path)["errors"], [])
+            record = next(iter(read_decisions(path)))
+            self.assertEqual(record["policy_from"], "default")
+            self.assertEqual(record["policy_to"], "default")
+            self.assertTrue(record["apply"]["noop"])
 
     def test_decision_log_write_error_does_not_stop_the_loop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

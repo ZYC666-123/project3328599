@@ -37,12 +37,24 @@ router:
     throughput_enter_util: 0.85
     throughput_exit_util: 0.75
     idle_enter_util: 0.10
-    idle_exit_util: 0.20
+    # 2026-12-22 P0 校准：正式 45 样本采集时 idle_exit_util=0.20 保持旧配置口径；
+    # workload scope 实测 idle≈0.064 / busy≈0.145，0.20 在受管负载下不可达。
+    # 新阈值用于后续单轮验证；正式 45 结果不重跑，仍按旧配置标注。
+    idle_exit_util: 0.12
+    # IDLE 退出额外要求 runq >= 4000us，过滤低 util 阶段的 ~3ms 噪声尖峰。
+    idle_exit_runq_us: 4000
+    # 低 util 高唤醒率即延迟敏感负载（HTTP/Redis 突发）的最小唤醒率门槛。
+    latency_wakeup_min: 3000
+  # 当前证据（formal 45 + 分核补采）下 default ≥ simple/rusty 于全部主指标：
+  # 固定 Rusty 使 mixed 的 Redis GET/SET 吞吐下降 ~2.98%/~3.97%，故 mixed 回 default；
+  # HTTP p99 default 1779 < rusty 1810，latency 回 default；idle 无 scx 需求也回 default。
+  # throughput 保留 scx_rusty 作为唯一候选（编译 ~与 default 持平），由 verification 兜底。
+  # 待 A 的 scx_ace 参数化与 C 的梯度摸底产出真实赢家后再改写 policy_map。
   policy_map:
-    latency: scx_rusty
+    latency: default
     throughput: scx_rusty
-    mixed: scx_rusty
-    idle: scx_simple
+    mixed: default
+    idle: default
   # 学习候选也必须落在 D7 allowlist 内。
   learning:
     enabled: false
@@ -55,12 +67,17 @@ router:
       mixed: [scx_rusty, scx_simple]
       idle: [scx_simple, scx_rusty]
 
-# 切换后劣化保护；默认关闭，在 L2-bare 真机上确认阈值后再启用。
+# 切换后劣化保护：单轮验证启用；失败回滚到上一策略。
+# 沿用既有 15% 阈值与 warmup/sample 窗口（尚未按 C1 基线重新校准）。
+# runq_floor_us 对齐 latency_enter_us，避免低排队阶段把 us 级噪声判成退化；
+# IDLE 目标也纳验效（只查 runq_p99_us），THROUGHPUT 只查 util。
 verification:
-  enabled: false
+  enabled: true
   warmup_windows: 1
   sample_windows: 3
   max_regression_pct: 15
+  runq_floor_us: 2500
+  retry_cooldown_ms: 60000
 
 # 显式 cgroup 动作默认关闭；只允许写 allowed_paths 中已存在的 cgroup。
 resource_control:

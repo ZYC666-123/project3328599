@@ -15,7 +15,7 @@ import time
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from .models import ApplyResult, ErrorCode, PolicyInfo, Status
+from .models import DEFAULT_POLICY, ApplyResult, ErrorCode, PolicyInfo, Status
 
 
 class BackendError(RuntimeError):
@@ -77,11 +77,24 @@ class MockBackend:
     def apply(self, policy: str, params: dict) -> ApplyResult:
         if not self._supported:
             return ApplyResult.failure(ErrorCode.NOT_SUPPORTED, "kernel has no /sys/kernel/sched_ext")
+        if not isinstance(params, dict):
+            return ApplyResult.failure(ErrorCode.PARAM, "params must be an object")
+        if policy == DEFAULT_POLICY:
+            if params:
+                return ApplyResult.failure(
+                    ErrorCode.PARAM, "default policy takes no params"
+                )
+            if self._state in ("enabling", "disabling"):
+                return ApplyResult.failure(ErrorCode.BUSY, "policy service is switching")
+            self._state = "disabled"
+            self._ops = None
+            self._key = None
+            self._enabled_at = None
+            # default maps to unload: preserve observed fallback until next apply.
+            return ApplyResult(ok=True, ops=None, switch_ms=0, state="disabled")
         info = self._policies.get(policy)
         if info is None:
             return ApplyResult.failure(ErrorCode.PARAM, f"unknown policy: {policy}")
-        if not isinstance(params, dict):
-            return ApplyResult.failure(ErrorCode.PARAM, "params must be an object")
         key = _params_key(params)
         if self._state == "enabled" and self._ops == policy and key == self._key:
             return ApplyResult.success(policy, 0)
@@ -212,6 +225,29 @@ class HttpBackend:
             ) from exc
 
     def apply(self, policy: str, params: dict) -> ApplyResult:
+        if policy == DEFAULT_POLICY:
+            if not isinstance(params, dict) or params:
+                return ApplyResult.failure(
+                    ErrorCode.PARAM, "default policy takes no params"
+                )
+            data = self._as_dict(self._request("POST", "/unload", {}))
+            if data.get("ok") is not True:
+                error = data.get("error")
+                if error is None:
+                    error = {}
+                elif not isinstance(error, dict):
+                    raise BackendError(
+                        ErrorCode.UNKNOWN,
+                        "malformed /unload response: error must be an object",
+                    )
+                return ApplyResult(
+                    ok=False,
+                    error={
+                        "code": str(error.get("code", ErrorCode.UNKNOWN.value)),
+                        "message": str(error.get("message", "unload failed")),
+                    },
+                )
+            return ApplyResult(ok=True, ops=None, switch_ms=0, state="disabled")
         data = self._as_dict(
             self._request("POST", "/apply", {"policy": policy, "params": params})
         )

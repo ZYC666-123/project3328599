@@ -9,8 +9,16 @@ from agent.models import Observation
 from agent.router import LoadClass, Router, RouterConfig
 
 
-def obs(ts: int, util: float = 0.5, nr: float = 4.0, p99: float = 1000.0) -> Observation:
-    return Observation(ts=ts, util=util, nr_running=nr, runq_p99_us=p99)
+def obs(
+    ts: int,
+    util: float = 0.5,
+    nr: float = 4.0,
+    p99: float = 1000.0,
+    wake: float = 0.0,
+) -> Observation:
+    return Observation(
+        ts=ts, util=util, nr_running=nr, runq_p99_us=p99, wakeup_rate=wake
+    )
 
 
 class TestClassification(unittest.TestCase):
@@ -19,10 +27,18 @@ class TestClassification(unittest.TestCase):
 
     def test_idle_hysteresis(self) -> None:
         low = obs(1000, util=0.05)
-        mid = obs(2000, util=0.15)
+        mid = obs(2000, util=0.11)
+        high = obs(3000, util=0.13)
         self.assertEqual(self.router.classify(low, LoadClass.MIXED), LoadClass.IDLE)
         self.assertEqual(self.router.classify(mid, LoadClass.MIXED), LoadClass.MIXED)
         self.assertEqual(self.router.classify(mid, LoadClass.IDLE), LoadClass.IDLE)
+        self.assertEqual(self.router.classify(high, LoadClass.IDLE), LoadClass.MIXED)
+
+    def test_idle_exit_ignores_low_runq_noise(self) -> None:
+        noise = obs(1000, util=0.064, nr=2, p99=2995)
+        pressure = obs(2000, util=0.064, nr=2, p99=9000)
+        self.assertEqual(self.router.classify(noise, LoadClass.IDLE), LoadClass.IDLE)
+        self.assertEqual(self.router.classify(pressure, LoadClass.IDLE), LoadClass.MIXED)
 
     def test_latency_hysteresis(self) -> None:
         above = obs(1000, util=0.4, nr=2, p99=3000)
@@ -37,6 +53,18 @@ class TestClassification(unittest.TestCase):
         self.assertEqual(self.router.classify(high, LoadClass.MIXED), LoadClass.THROUGHPUT)
         self.assertEqual(self.router.classify(mid, LoadClass.MIXED), LoadClass.MIXED)
         self.assertEqual(self.router.classify(mid, LoadClass.THROUGHPUT), LoadClass.THROUGHPUT)
+
+    def test_low_util_high_wakeup_is_latency_not_idle(self) -> None:
+        # HTTP/Redis 突发：util 低、runq 低，但唤醒率高 → 应判 latency，且与 runq 无关。
+        http_like = obs(1000, util=0.008, nr=1, p99=75, wake=6500)
+        redis_burst = obs(2000, util=0.032, nr=2, p99=8000, wake=20000)
+        self.assertEqual(self.router.classify(http_like, LoadClass.IDLE), LoadClass.LATENCY)
+        self.assertEqual(self.router.classify(redis_burst, LoadClass.IDLE), LoadClass.LATENCY)
+
+    def test_high_wakeup_does_not_override_throughput(self) -> None:
+        # 高 util 编译负载即使唤醒率也高，仍应判 throughput。
+        busy = obs(1000, util=0.95, nr=17, p99=16000, wake=5000)
+        self.assertEqual(self.router.classify(busy, LoadClass.MIXED), LoadClass.THROUGHPUT)
 
     def test_idle_requires_low_runq(self) -> None:
         # util 低于 idle 阈值但 runq_p99 高于 latency_enter_us 时不应判 idle。
@@ -115,6 +143,25 @@ class TestDecisionRules(unittest.TestCase):
         self.assertEqual(decision.load_class, LoadClass.MIXED)
         self.assertEqual(decision.policy, "scx_bpfland")
 
+    def test_rejected_policy_cools_down_then_retries(self) -> None:
+        self.router.reject_policy("scx_simple", 6000)
+        self.assertIsNone(self.router.decide(obs(1000, util=0.05, nr=1, p99=300)))
+        self.assertIsNone(self.router.decide(obs(5000, util=0.05, nr=1, p99=300)))
+        self.assertIsNone(self.router.decide(obs(6000, util=0.05, nr=1, p99=300)))
+        decision = self.router.decide(obs(7000, util=0.05, nr=1, p99=300))
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.policy, "scx_simple")
+
+    def test_reload_clears_rejected_policies(self) -> None:
+        self.router.reject_policy("scx_simple", 10**9)
+        self.router.reload_config(RouterConfig())
+        self.assertIsNone(self.router.decide(obs(1000, util=0.05, nr=1, p99=300)))
+        decision = self.router.decide(obs(2000, util=0.05, nr=1, p99=300))
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.policy, "scx_simple")
+
     def test_reload_discards_pending_confirmation(self) -> None:
         self.assertIsNone(self.router.decide(obs(1000, util=0.95, nr=8, p99=900)))
         config = RouterConfig.from_dict({"confirm_windows": 2})
@@ -158,6 +205,26 @@ class TestConfig(unittest.TestCase):
         self.assertAlmostEqual(config.idle_enter_util, 0.05)
         self.assertEqual(config.policy_map["latency"], "scx_ace")
         self.assertEqual(config.policy_map["throughput"], "scx_rusty")
+        self.assertAlmostEqual(config.idle_exit_util, 0.12)
+        self.assertAlmostEqual(config.idle_exit_runq_us, 4000.0)
+
+    def test_hysteresis_parses_idle_exit_runq(self) -> None:
+        config = RouterConfig.from_dict(
+            {"hysteresis": {"idle_exit_util": 0.13, "idle_exit_runq_us": 3500}}
+        )
+        self.assertAlmostEqual(config.idle_exit_util, 0.13)
+        self.assertAlmostEqual(config.idle_exit_runq_us, 3500.0)
+
+    def test_policy_map_accepts_default_sentinel(self) -> None:
+        config = RouterConfig(
+            policy_map={
+                "idle": "default",
+                "latency": "default",
+                "throughput": "default",
+                "mixed": "default",
+            }
+        )
+        self.assertEqual(config.policy_map["mixed"], "default")
 
     def test_incomplete_policy_map_is_rejected_early(self) -> None:
         with self.assertRaises(ValueError):

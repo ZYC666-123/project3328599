@@ -77,9 +77,14 @@ A 不改 `agent/` 与 `tests/contract/`。**
 ### 策略名 `default`（回退默认调度器）
 
 B 侧 `policy_map` 中的 `default` 值映射为 `POST /unload`，恢复 `disabled`（内核默认调度类）。
+`MockBackend` 与 `HttpBackend` 均已实现该映射（非空参数返回 `E_PARAM`，切换中返回 `E_BUSY`），
+并在决策日志/回放中用哨兵值 `"default"` 表示 `disabled` 状态（见 §3）。
 A 侧真实 `ScxBackend` 已补 sysfs 回读（`state=disabled` 且 `ops` 为空才返回成功），并保留
-已观察到的 fallback 与事件日志；仍需在 L2-bare 验证「正常卸载 / watchdog 先回退 / 外部调度器
-占用」三类场景后，B 才启用 `default` 候选。在此之前 `default` 不进 `policy_map`。
+已观察到的 fallback 与事件日志。2026-12-22 团队对齐：B 侧先把 `default` 作为 default-incumbent
+候选写入 L2 `policy_map`（latency/mixed/idle 回 `default`），而 A 侧在 L2-bare 继续验证
+「正常卸载 / watchdog 先回退 / 外部调度器占用」三类场景的运行时卸载能力。二者并行：
+Agent 的 `default` 映射（`POST /unload`）与回退日志已由契约测试覆盖，真机卸载能力以 A 的
+L2-bare 验收为准。
 
 ### 错误码（必须结构化，禁止返回裸字符串）
 
@@ -184,15 +189,16 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 
 Agent 启动后尚未确认 backend 已运行策略时，会按正常 `confirm_windows` 先产生一条
 初始化 `trigger=router` 决策；因此首条记录可能出现 `load_class_from == load_class_to`
-（例如首窗稳定分类为 `mixed`，而 Router 初始类同为 `mixed`），`policy_from` 为 `null`
-或当前仍在运行的策略。若目标策略已在运行则记 `apply.noop=true`，否则执行真实
-apply/unload；回放对首末类相同的记录按初始化决策处理。
+（例如首窗稳定分类为 `mixed`，而 Router 初始类同为 `mixed`），`policy_from` 为
+`"default"` 或当前仍在运行的策略（历史日志中 `disabled` 可能记为 `null`，回放仍兼容）。
+若目标策略已在运行则记 `apply.noop=true`，否则执行真实 apply/unload；回放对首末类相同的记录
+按初始化决策处理。
 `policy_source=learning` 的记录由可选上下文 bandit 选出；默认 `learning.enabled=false`，
 此时仍按 `policy_map` 规则选择。学习记录用 `--compare class` 可确定性校验分类，策略差异
 单独列在回放结果的 `mismatches` 中。
 
-`trigger=rollback` 记录切换后验效失败并恢复上一策略；`policy_to` 在切换前是
-`disabled/EEVDF` 时为 `null`：
+`trigger=rollback` 记录切换后验效失败并恢复上一策略；切换前是 `disabled/EEVDF` 时
+`policy_to` 记为 `"default"`（恢复动作是 `POST /unload`，历史日志中的 `null` 仍兼容）：
 
 ```json
 {"ts": 1796000009123, "trigger": "rollback",
@@ -217,8 +223,24 @@ apply/unload；回放对首末类相同的记录按初始化决策处理。
 阈值幅度的改善，`0` 表示持平，`-1` 表示达到阈值幅度的退化。`checks[].improvement_pct`
 是同一归一化前的百分比，便于报告解释。旧日志缺这两个字段仍可通过校验。
 
+B 侧 `verification` 配置口径（v0.7 增补，不改变 wire 协议）：
+
+- `IDLE` 目标也纳入验效，只检查 `runq_p99_us`；`LATENCY` 同理；`THROUGHPUT` 只检查
+  `util`（编译批次的 runq 随阶段波动大，不作为切换退化依据）；`MIXED` 同时检查两者。
+- `runq_floor_us` 是低 runq 阶段的绝对噪声下限（默认 2500，与 `latency_enter_us` 对齐）：
+  `runq` 阈值取 `baseline*(1+max_regression_pct/100)` 与下限的较大值；基线与观测均低于
+  下限时 improvement 记为 0，不奖励噪声。
+- 验效失败回滚后，该 `policy` 在 `retry_cooldown_ms`（默认 30000；L2 单轮配置用 60000）
+  内不再尝试（跨负载类同样生效），避免同一方案反复切换-回滚造成抖动；配置热加载会清空
+  该冷却状态。
+- `min_improvement_pct > 0` 时，除不劣化外还要求最差指标至少有该比例改善，否则判定
+  `verification.ok=false`，`reason` 以 `no measurable improvement` 开头并触发回滚；
+  默认 0 保持旧口径（只需不超过 `max_regression_pct` 的退化）。
+
 `learning.reward_mode` 默认 `binary`（通过 +1 / 失败 -1，保持旧行为可复现）；
 设为 `graded` 时，验效通过/失败都用 `verification.score` 作为奖励，apply 失败仍为 -1。
+目标策略已在运行（noop）时也记一条反馈：`binary` 记 +1（停留无劣化视为可接受）、
+`graded` 记 0（无实测分数），使 bandit 能学习 incumbent 的好坏而不致退化成固定规则。
 该配置只在 B 侧生效，不改变 A 的 wire 协议。
 
 `trigger=fallback|degraded` 的记录额外带降级执行结果：

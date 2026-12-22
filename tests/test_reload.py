@@ -201,6 +201,40 @@ class TestRuntimeReload(unittest.TestCase):
             self.assertEqual(decision.policy, "scx_ace")
             self.assertEqual(decision.policy_source, "learning")
 
+    def test_reload_accepts_default_policy_map_sentinel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_map = {
+                name: "default"
+                for name in ("idle", "latency", "throughput", "mixed")
+            }
+            backend = RotatingBackend(["scx_simple"])
+            loop = AgentLoop(
+                backend=backend,
+                observer=HookObserver([], lambda: None, at=0),
+                router=Router(),
+                log=DecisionLog(Path(tmp) / "decisions.jsonl"),
+                interval_ms=0,
+                echo=False,
+                verification=VerificationConfig(),
+                reload_loader=lambda: (
+                    RouterConfig(
+                        min_dwell_ms=0,
+                        confirm_windows=1,
+                        policy_map=policy_map,
+                    ),
+                    VerificationConfig(),
+                ),
+            )
+
+            loop._reload_requested = True
+            loop._maybe_reload()
+
+            self.assertEqual(loop.router.config.policy_map["latency"], "default")
+            decision = loop.router.decide(latency(3000))
+            self.assertIsNotNone(decision)
+            assert decision is not None
+            self.assertEqual(decision.policy, "default")
+
     def test_bad_reload_keeps_running_with_old_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             def loader():

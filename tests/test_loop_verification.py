@@ -7,10 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent.backend import MockBackend
 from agent.decisions import DecisionLog, read_decisions
 from agent.loop import AgentLoop
 from agent.models import ApplyResult, Observation, PolicyInfo, Status
-from agent.router import LoadClass, Router
+from agent.router import LoadClass, Router, RouterConfig
+from agent.validation import validate_decisions
 from agent.verification import VerificationConfig
 
 
@@ -162,8 +164,78 @@ class TestLoopVerification(unittest.TestCase):
             self.assertEqual(backend.unloads, 1)
             rollback = list(read_decisions(log.path))[1]
             self.assertEqual(rollback["trigger"], "rollback")
-            self.assertIsNone(rollback["policy_to"])
+            self.assertEqual(rollback["policy_to"], "default")
             self.assertTrue(rollback["apply"]["ok"])
+
+    def test_rollback_cooldown_prevents_repeated_switching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            observations = [
+                obs(1000),
+                obs(2000),
+                obs(3000),
+                obs(4000, p99=9000),
+                obs(5000, p99=9000),
+                obs(6000, p99=9000),
+            ] + [obs(ts, p99=9000) for ts in range(7000, 17000, 1000)]
+            backend = RecordingBackend()
+            _, stats, log = run_loop(tmp, backend, observations)
+
+            self.assertEqual(stats.decisions, 1)
+            self.assertEqual(stats.applied, 1)
+            self.assertEqual(stats.rollbacks, 1)
+            self.assertEqual(backend.applies, ["scx_lavd", "scx_simple"])
+            self.assertEqual(
+                [record["trigger"] for record in read_decisions(log.path)],
+                ["router", "rollback"],
+            )
+
+    def test_verification_failure_restores_policy_after_switch_to_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            observations = [
+                obs(1000),
+                obs(2000),
+                obs(3000),
+                obs(4000, p99=9000),
+                obs(5000, p99=9000),
+                obs(6000, p99=9000),
+            ]
+            backend = MockBackend(switch_ms=0)
+            self.assertTrue(backend.apply("scx_simple", {}).ok)
+            log = DecisionLog(Path(tmp) / "decisions.jsonl")
+            router = Router(
+                RouterConfig(
+                    confirm_windows=1,
+                    policy_map={
+                        "idle": "scx_simple",
+                        "latency": "default",
+                        "throughput": "scx_simple",
+                        "mixed": "scx_simple",
+                    },
+                )
+            )
+            loop = AgentLoop(
+                backend=backend,
+                observer=SequenceObserver(observations),
+                router=router,
+                log=log,
+                interval_ms=0,
+                echo=False,
+                verification=verify_config(),
+            )
+
+            stats = loop.run(steps=len(observations), interval_s=0)
+
+            self.assertEqual(stats.applied, 1)
+            self.assertEqual(stats.rollbacks, 1)
+            self.assertEqual(stats.failed, 0)
+            self.assertEqual(backend.status().state, "enabled")
+            self.assertEqual(backend.status().ops, "scx_simple")
+            records = list(read_decisions(log.path))
+            self.assertEqual([record["trigger"] for record in records], ["router", "rollback"])
+            self.assertEqual(records[0]["policy_from"], "scx_simple")
+            self.assertEqual(records[0]["policy_to"], "default")
+            self.assertEqual(records[1]["policy_to"], "scx_simple")
+            self.assertEqual(validate_decisions(log.path)["errors"], [])
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from enum import Enum
 from typing import Iterable
 
 from .learning import ContextualBandit, LearningConfig
-from .models import Observation
+from .models import DEFAULT_POLICY, Observation
 from .scope import WorkloadScopeConfig, workload_util
 
 
@@ -38,7 +38,12 @@ class RouterConfig:
     throughput_enter_util: float = 0.85
     throughput_exit_util: float = 0.75
     idle_enter_util: float = 0.10
-    idle_exit_util: float = 0.20
+    idle_exit_util: float = 0.12
+    idle_exit_runq_us: float = 4000.0
+    # 低 util 高唤醒率即“延迟敏感负载”（HTTP 请求、Redis 突发）的最小唤醒率门槛。
+    # wakeup_rate 与调度器无关，而 runq_p99_us 会被当前调度器抬高，故延迟信号必须在
+    # IDLE 判定之前检查，避免低 util 延迟负载被当前低 runq 误判为 IDLE。
+    latency_wakeup_min: float = 3000.0
     policy_map: dict[str, str] = field(default_factory=lambda: dict(_DEFAULT_POLICY_MAP))
     learning: LearningConfig = field(default_factory=LearningConfig)
     workload_scope: WorkloadScopeConfig = field(default_factory=WorkloadScopeConfig)
@@ -80,6 +85,12 @@ class RouterConfig:
             ),
             idle_enter_util=float(hysteresis.get("idle_enter_util", cls.idle_enter_util)),
             idle_exit_util=float(hysteresis.get("idle_exit_util", cls.idle_exit_util)),
+            idle_exit_runq_us=float(
+                hysteresis.get("idle_exit_runq_us", cls.idle_exit_runq_us)
+            ),
+            latency_wakeup_min=float(
+                hysteresis.get("latency_wakeup_min", cls.latency_wakeup_min)
+            ),
             learning=LearningConfig.from_dict(data.get("learning")),
             workload_scope=WorkloadScopeConfig.from_dict(data.get("workload_scope")),
         )
@@ -122,6 +133,7 @@ class Router:
         self._pending_count = 0
         self._last_switch_ts: int | None = None
         self._snapshot: tuple[LoadClass, int | None, LoadClass | None, int] | None = None
+        self._rejected_until: dict[str, int] = {}
 
     def classify(self, observation: Observation, current: LoadClass | None = None) -> LoadClass:
         current = self.current if current is None else current
@@ -139,12 +151,30 @@ class Router:
                 return current
             util = scoped
 
+        # 延迟敏感信号优先于 IDLE：低 util 但持续高唤醒率说明有请求/突发负载在跑
+        # （HTTP wrk2 ~6.5k/s、Redis 突发 ~5k–28k/s），不能判 IDLE。wakeup_rate 与
+        # 调度器无关，因此同一个负载在 default（runq 低）和 rusty（runq 高）下都能
+        # 一致地逃出 IDLE，消除 IDLE 滞回（当前调度器把 runq 压低时被锁死在 IDLE）。
+        if (
+            observation.wakeup_rate >= config.latency_wakeup_min
+            and util < config.latency_max_util
+        ):
+            return LoadClass.LATENCY
+
         idle_threshold = (
             config.idle_exit_util if current is LoadClass.IDLE else config.idle_enter_util
         )
+        idle_runq_threshold = (
+            config.idle_exit_runq_us
+            if current is LoadClass.IDLE
+            else config.latency_enter_us
+        )
         # IDLE 需要"整机不忙"且"无排队延迟"同时成立；仅利用率低但 runq 高时不应判
-        # idle（例如 mixed 的 sysbench 单跑阶段，整机 util ~3% 但局部线程等待 9–20ms）。
-        if util < idle_threshold and observation.runq_p99_us < config.latency_enter_us:
+        # idle。退出 IDLE 的 util/runq 门槛都高于进入门槛，过滤低 util 阶段的噪声尖峰。
+        if (
+            util < idle_threshold
+            and observation.runq_p99_us < idle_runq_threshold
+        ):
             return LoadClass.IDLE
 
         throughput_threshold = (
@@ -206,6 +236,13 @@ class Router:
             static_policy,
             self._available_policies,
         )
+        rejected_until = self._rejected_until.get(policy)
+        if rejected_until is not None:
+            if observation.ts < rejected_until:
+                self._pending = None
+                self._pending_count = 0
+                return None
+            del self._rejected_until[policy]
         decision = Decision(
             from_class=self.current,
             load_class=candidate,
@@ -242,6 +279,10 @@ class Router:
         self._pending_count = 0
         self._snapshot = None
 
+    def reject_policy(self, policy: str, until_ts: int) -> None:
+        """Suppress a policy after verification rollback until ``until_ts``."""
+        self._rejected_until[policy] = until_ts
+
     def reload_config(self, config: RouterConfig) -> None:
         """Swap thresholds at runtime without losing the current class or dwell.
 
@@ -252,12 +293,14 @@ class Router:
         self.learning.reconfigure(config.learning)
         self._pending = None
         self._pending_count = 0
+        self._rejected_until.clear()
 
     def validate_policies(self, available: Iterable[str]) -> None:
         """Fail fast when a profile maps to a policy the backend cannot serve."""
         allowed = {str(name) for name in available}
         if not allowed:
             return
+        allowed.add(DEFAULT_POLICY)
         missing = sorted(set(self.config.policy_map.values()) - allowed)
         if missing:
             raise ValueError(
