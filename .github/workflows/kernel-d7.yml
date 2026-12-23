@@ -56,7 +56,13 @@ jobs:
       - name: D7 fake-sysfs tests (no privileged kernel operations)
         run: python -m unittest discover -s kernel/policy_service/tests -v
       - name: SCX build helper shell syntax
-        run: bash -n kernel/scx/build-scx-v1.0.10.sh
+        run: |
+          builder=kernel/scx/build-scx-v1.0.10.sh
+          bash -n "$builder"
+          bash "$builder" --help | grep -F -- --lavd-only
+          rc=0
+          bash "$builder" --lavd-only unexpected || rc=$?
+          test "$rc" -eq 2
       - name: Offline Meson option checks
         run: |
           bash -n kernel/scx/meson-options.sh

@@ -43,6 +43,30 @@ Copy the two binaries to the agreed runtime \`SCX_BIN_DIR\` only after the build
 
 ## Validation boundary
 
+### LAVD 候选对照构建
+
+在已有 SCX v1.0.10 源码和依赖的 L2-bare 主机上执行。离线时沿用下文的
+`SCX_OFFLINE`、libbpf、bpftool 和 Cargo 缓存配置。
+
+```bash
+bash kernel/scx/build-scx-v1.0.10.sh --lavd-only
+lavd_dir="$HOME/ace-scx-artifacts/v1.0.10-lavd"
+(cd "$lavd_dir/bin" && sha256sum -c SHA256SUMS.lavd)
+tar -C "$lavd_dir" -czf scx-lavd-v1.0.10.tar.gz \
+  bin/scx_lavd bin/SHA256SUMS.lavd manifest-lavd.txt
+```
+
+用 `SCX_OUT_DIR` 覆盖输出目录时，相应调整 `lavd_dir`。归档包含二进制、
+哈希及 SCX 源码提交。哈希校验通过后将 LAVD 加入候选服务使用的二进制目录，
+确认 `GET /policies` 可见，再在空闲测试窗口执行：
+
+```bash
+python3 kernel/scx_ace/fixed_trial.py --trial scx_lavd --output lavd-smoke -- sleep 3
+```
+
+核对内核实际注册、正常卸载与恢复读回。通过后按成对交替方案跑 HTTP
+default vs LAVD，标记为 `formal=false`。
+
 This script checks the kernel release and BTF, pins the upstream source tag, builds both binaries, and verifies their help output. It does **not** load sched_ext or prove a successful hot switch. Real validation remains on the target host:
 
 \`\`\`bash
