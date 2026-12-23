@@ -13,6 +13,7 @@ from .decisions import DecisionLog
 from .models import DEFAULT_POLICY, ApplyResult, ErrorCode, Observation
 from .observer import Observer
 from .router import LoadClass, Router, RouterConfig
+from .scope import workload_util
 from .verification import (
     PendingVerification,
     VerificationConfig,
@@ -53,6 +54,7 @@ class LoopStats:
     duplicate_ts: int = 0
     ts_gaps: int = 0
     max_gap_ms: int = 0
+    scope_missing_windows: int = 0
 
 
 class AgentLoop:
@@ -85,6 +87,7 @@ class AgentLoop:
         # No policy has been confirmed active yet; the first decision may need
         # to apply even when the classified class equals the router's default.
         self._bootstrap_pending = True
+        self._warned_scope_missing = False
 
     def request_reload(self) -> None:
         """Ask the loop to re-read routing settings at the next window boundary."""
@@ -221,6 +224,23 @@ class AgentLoop:
                 self._sleep(interval)
                 continue
 
+            scope_config = self.router.config.workload_scope
+            if scope_config.enabled and workload_util(
+                observation,
+                effective_cpus=self.router.effective_cpus,
+                cgroup_name=scope_config.cgroup_name,
+            ) is None:
+                stats.scope_missing_windows += 1
+                if not self._warned_scope_missing:
+                    self._warned_scope_missing = True
+                    self._say(
+                        "workload_scope enabled but observation lacks cgroup data; "
+                        "classification skipped and current class kept "
+                        f"(cgroup_name={scope_config.cgroup_name})"
+                    )
+                self._sleep(interval)
+                continue
+
             decision = self.router.decide(
                 observation, allow_same_class=self._bootstrap_pending
             )
@@ -258,7 +278,7 @@ class AgentLoop:
                     },
                     "fallback": status.fallback,
                     "degraded": degraded,
-                    "features": observation.to_dict(),
+                    "features": observation.to_dict(include_cgroups=True),
                 },
                 stats,
             )
@@ -376,7 +396,7 @@ class AgentLoop:
                 "fallback": False,
                 "degraded": False,
                 "verification": verification.to_dict(),
-                "features": observation.to_dict(),
+                "features": observation.to_dict(include_cgroups=True),
             },
             stats,
         )
@@ -524,7 +544,7 @@ class AgentLoop:
             "fallback": trigger == "fallback",
             "degraded": True,
             "degradation": degradation,
-            "features": observation.to_dict(),
+            "features": observation.to_dict(include_cgroups=True),
         }
 
     def _append_log(self, record: dict, stats: LoopStats) -> None:

@@ -109,6 +109,15 @@ def _parser() -> argparse.ArgumentParser:
     validate_obs = validate_sub.add_parser("observations", help="validate 1 Hz observation JSONL")
     validate_obs.add_argument("path")
     validate_obs.add_argument("--json", action="store_true")
+    validate_obs.add_argument(
+        "--require-cgroups",
+        action="store_true",
+        help="fail records with an empty cgroups array (workload_scope gate)",
+    )
+    validate_obs.add_argument(
+        "--cgroup-name",
+        help="require a cgroups entry with this name (implies --require-cgroups)",
+    )
     validate_dec = validate_sub.add_parser("decisions", help="validate decision JSONL")
     validate_dec.add_argument("path")
     validate_dec.add_argument("--json", action="store_true")
@@ -380,15 +389,27 @@ def _cmd_skill(args) -> int:
 
 
 def _cmd_validate(args) -> int:
-    validator = validate_observations if args.kind == "observations" else validate_decisions
-    result = validator(args.path)
+    if args.kind == "observations":
+        result = validate_observations(
+            args.path,
+            require_cgroups=args.require_cgroups,
+            cgroup_name=args.cgroup_name,
+        )
+    else:
+        result = validate_decisions(args.path)
     if args.json:
         _print_json(result)
     else:
         errors = result["errors"]
+        extra = ""
+        if "cgroups_present" in result:
+            extra = f" cgroups_present={result['cgroups_present']}"
+            if "cgroups_matched" in result:
+                extra += f" cgroups_matched={result['cgroups_matched']}"
         print(
             f"[ace] {result['kind']}: records={result['records']} "
             f"errors={len(errors)}{' (truncated)' if result['truncated'] else ''}"
+            f"{extra}"
         )
         for error in errors[:20]:
             print(f"  line {error['line']}: {error['error']}", file=sys.stderr)

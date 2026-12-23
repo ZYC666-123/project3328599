@@ -29,7 +29,8 @@ env-fingerprint.json
 
 # 临时文件夹
 tmp/
-
+/agent/outputs/
+.deeptutor
 # 不上传的个人阅读文档
 docs/manual-testing.md
 docs/README-运行说明.md

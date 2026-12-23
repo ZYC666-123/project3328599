@@ -148,5 +148,90 @@ class TestRouterWorkloadScope(unittest.TestCase):
         self.assertEqual(router.classify(idle_pressure, LoadClass.IDLE), LoadClass.MIXED)
 
 
+class TestLoopScopeObservability(unittest.TestCase):
+    CG = ({"name": "ace-wl", "weight": 100, "usage_us": 14_400_000},)
+
+    def _read(self, path):
+        import json
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def test_scope_enabled_without_cgroups_counts_skipped_and_warns(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from agent.backend import MockBackend
+        from agent.decisions import DecisionLog
+        from agent.loop import AgentLoop
+
+        observations = [
+            Observation(ts=1000, util=0.05, nr_running=6.0, runq_p99_us=500.0),
+            Observation(ts=2000, util=0.05, nr_running=6.0, runq_p99_us=500.0),
+        ]
+
+        class _Obs:
+            def next_observation(self):
+                return observations.pop(0) if observations else None
+
+        config = RouterConfig(
+            confirm_windows=1,
+            min_dwell_ms=0,
+            workload_scope=WorkloadScopeConfig(enabled=True, cgroup_name="ace-wl"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = AgentLoop(
+                backend=MockBackend(switch_ms=0),
+                observer=_Obs(),
+                router=Router(config, current=LoadClass.MIXED, effective_cpus=16),
+                log=DecisionLog(Path(tmp) / "decisions.jsonl"),
+                interval_ms=0,
+                echo=False,
+            )
+            stats = loop.run(steps=2, interval_s=0)
+        self.assertEqual(stats.scope_missing_windows, 2)
+        self.assertEqual(stats.decisions, 0)
+
+    def test_decision_features_keep_cgroups_for_replay(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from agent.backend import MockBackend
+        from agent.decisions import DecisionLog
+        from agent.loop import AgentLoop
+
+        observations = [
+            Observation(
+                ts=1000,
+                util=0.05,
+                nr_running=6.0,
+                runq_p99_us=500.0,
+                cgroups=self.CG,
+            ),
+        ]
+
+        class _Obs:
+            def next_observation(self):
+                return observations.pop(0) if observations else None
+
+        config = RouterConfig(
+            confirm_windows=1,
+            min_dwell_ms=0,
+            workload_scope=WorkloadScopeConfig(enabled=True, cgroup_name="ace-wl"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "decisions.jsonl"
+            loop = AgentLoop(
+                backend=MockBackend(switch_ms=0),
+                observer=_Obs(),
+                router=Router(config, current=LoadClass.MIXED, effective_cpus=16),
+                log=DecisionLog(log_path),
+                interval_ms=0,
+                echo=False,
+            )
+            stats = loop.run(steps=1, interval_s=0)
+            records = self._read(log_path)
+        self.assertEqual(stats.scope_missing_windows, 0)
+        self.assertEqual(stats.decisions, 1)
+        self.assertEqual(records[0]["load_class_to"], "throughput")
+        self.assertEqual(records[0]["features"]["cgroups"], [dict(self.CG[0])])
+
+
 if __name__ == "__main__":
     unittest.main()

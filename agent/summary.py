@@ -99,6 +99,11 @@ def build_data_quality(stats: LoopStats, source: dict | None = None) -> dict:
         )
     if stats.empty_windows:
         warnings.append(f"{stats.empty_windows} empty observation windows")
+    if stats.scope_missing_windows:
+        warnings.append(
+            f"{stats.scope_missing_windows} windows skipped classification "
+            "(workload cgroup data missing)"
+        )
     if stats.observation_errors:
         warnings.append(f"{stats.observation_errors} observation read errors")
     if stats.status_errors:
@@ -151,6 +156,7 @@ def build_data_quality(stats: LoopStats, source: dict | None = None) -> dict:
         "coverage_ratio": coverage,
         "usable_ratio": usable_ratio,
         "empty_windows": stats.empty_windows,
+        "scope_missing_windows": stats.scope_missing_windows,
         "observation_errors": stats.observation_errors,
         "status_errors": stats.status_errors,
         "switching_windows": stats.switching_windows,
