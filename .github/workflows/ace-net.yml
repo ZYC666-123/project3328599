@@ -1,0 +1,27 @@
+name: ACE isolated DSCP test
+on:
+  push:
+    paths: ['kernel/ace_net/**', '.github/workflows/ace-net.yml']
+  pull_request:
+    paths: ['kernel/ace_net/**', '.github/workflows/ace-net.yml']
+permissions:
+  contents: read
+jobs:
+  dscp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build DSCP classifier and check counter decoder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang gcc linux-libc-dev libbpf-dev iproute2 util-linux linux-tools-generic
+          python3 -m unittest discover -s kernel/ace_net -v
+          bash kernel/ace_net/ace-net.sh build
+      - name: Exercise veth only in ephemeral netns
+        run: |
+          tool=$(find -L /usr/lib/linux-tools* -type f -name bpftool -executable | sort -V | tail -1)
+          echo "bpftool=$tool"
+          test -x "$tool"
+          "$tool" version
+          sudo env PATH="$(dirname "$tool"):$PATH" bash kernel/ace_net/ace-net.sh selftest
