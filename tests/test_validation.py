@@ -359,5 +359,106 @@ class TestValidateObservationsCgroupsGate(unittest.TestCase):
         self.assertIn("ace-workload.scope", result["errors"][0]["error"])
 
 
+class TestObservationV08Fields(unittest.TestCase):
+    def test_psi_availability_flags_and_zero_placeholder(self) -> None:
+        self.assertEqual(
+            validate_observation_dict(
+                observation(
+                    psi_cpu_available=True,
+                    psi_io_available=False,
+                    psi_io_some=0.0,
+                )
+            ),
+            [],
+        )
+        errors = validate_observation_dict(
+            observation(psi_cpu_available=False, psi_cpu_some=0.34)
+        )
+        self.assertIn("psi_cpu_some must be 0 when psi_cpu_available is false", errors)
+        errors = validate_observation_dict(
+            observation(psi_cpu_available=1, psi_io_available="yes")
+        )
+        self.assertIn("psi_cpu_available must be a boolean", errors)
+        self.assertIn("psi_io_available must be a boolean", errors)
+
+    def test_local_cpu_group_valid(self) -> None:
+        self.assertEqual(
+            validate_observation_dict(
+                observation(
+                    cpuset_count=16,
+                    cpu_util_max=0.845,
+                    cpu_util_p95=0.845,
+                    busy_cpu_count=0,
+                )
+            ),
+            [],
+        )
+        self.assertEqual(
+            validate_observation_dict(
+                observation(
+                    cpuset_count=8,
+                    cpu_util_max=1.0,
+                    cpu_util_p95=1.0,
+                    busy_cpu_count=8,
+                )
+            ),
+            [],
+        )
+
+    def test_local_cpu_group_must_be_complete(self) -> None:
+        errors = validate_observation_dict(
+            observation(cpuset_count=16, cpu_util_max=0.5)
+        )
+        self.assertTrue(
+            any("local CPU fields must appear as a group" in error for error in errors)
+        )
+        self.assertTrue(
+            any(
+                "missing: cpu_util_p95, busy_cpu_count" in error
+                for error in errors
+            )
+        )
+
+    def test_local_cpu_field_ranges(self) -> None:
+        errors = validate_observation_dict(
+            observation(
+                cpuset_count=0,
+                cpu_util_max=1.2,
+                cpu_util_p95=0.5,
+                busy_cpu_count=1,
+            )
+        )
+        self.assertIn("cpuset_count must be an integer >= 1", errors)
+        self.assertIn("cpu_util_max must be within [0, 1]", errors)
+        self.assertIn("busy_cpu_count must be <= cpuset_count", errors)
+
+        errors = validate_observation_dict(
+            observation(
+                cpuset_count=4,
+                cpu_util_max=0.5,
+                cpu_util_p95=0.8,
+                busy_cpu_count=5,
+            )
+        )
+        self.assertIn("cpu_util_p95 must be <= cpu_util_max", errors)
+        self.assertIn("busy_cpu_count must be <= cpuset_count", errors)
+
+        errors = validate_observation_dict(
+            observation(
+                cpuset_count=True,
+                cpu_util_max=float("nan"),
+                cpu_util_p95=float("inf"),
+                busy_cpu_count=-1,
+            )
+        )
+        self.assertIn("cpuset_count must be an integer >= 1", errors)
+        self.assertIn("cpu_util_max must be finite", errors)
+        self.assertIn("cpu_util_p95 must be finite", errors)
+        self.assertIn("busy_cpu_count must be an integer >= 0", errors)
+
+    def test_old_records_without_new_fields_remain_valid(self) -> None:
+        self.assertEqual(validate_observation_dict(observation()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

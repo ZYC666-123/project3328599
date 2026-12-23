@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Workload-scope utilization derived from managed cgroup usage.
 
-Interface v0.7 §2.1: ``util`` stays host-wide; workload utilization is computed
+Interface v0.8 §2.1: ``util`` stays host-wide; workload utilization is computed
 from ``cgroups[].usage_us`` and the workload's effective CPU count. Missing
 measurements return ``None`` and must not be treated as zero. Disabled by
 default until A provides cgroup data (interface §2.1).
