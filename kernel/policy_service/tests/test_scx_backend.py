@@ -94,6 +94,54 @@ class ScxBackendTests(unittest.TestCase):
         self.factory = FakePopenFactory(self.state_file, self.ops_file)
         self.backend = self.make_backend()
 
+    def test_delayed_exit_preserves_handle_until_refresh(self):
+        from unittest.mock import Mock
+        self.assertTrue(self.backend.apply("scx_simple")["ok"])
+        proc = self.factory.processes[-1]
+        def detach():
+            self.state_file.write_text("disabled\n")
+            self.ops_file.write_text("")
+
+        proc.terminate = detach
+        proc.kill = lambda: None
+        proc.wait = Mock(side_effect=subprocess.TimeoutExpired("scheduler", 0))
+        self.assertFalse(self.backend.unload().get("ok"))
+        self.assertEqual(self.backend.status()["state"], "disabling")
+        self.assertIs(self.backend._proc, proc)
+        self.assertFalse(self.backend.apply("scx_rusty").get("ok"))
+        self.assertEqual(len(self.factory.processes), 1)
+        proc.returncode = -9
+        self.backend.status()
+        self.assertIsNone(self.backend._proc)
+        self.assertTrue(self.backend.unload()["ok"])
+
+    def test_repeated_real_child_reaping(self):
+        def launch(command, **kwargs):
+            self.state_file.write_text("enabled\n")
+            self.ops_file.write_text("simple\n")
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+            stop = proc.terminate
+
+            def detach():
+                self.state_file.write_text("disabled\n")
+                self.ops_file.write_text("")
+                stop()
+
+            proc.terminate = detach
+            return proc
+
+        backend = self.make_backend(popen_factory=launch, stop_timeout=1)
+        self.backend.close()
+        self.backend = backend
+        for _ in range(6):
+            self.assertTrue(backend.apply("scx_simple")["ok"])
+            proc = backend._proc
+            self.assertTrue(backend.unload()["ok"])
+            self.assertIsNotNone(proc.returncode)
+            if sys.platform.startswith("linux"):
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(proc.pid, os.WNOHANG)
+
     def make_backend(self, **kwargs):
         options = {
             "bin_dir": str(self.bin_dir),

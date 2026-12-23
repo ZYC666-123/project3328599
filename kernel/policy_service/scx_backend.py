@@ -282,6 +282,23 @@ class ScxBackend:
                 return False
             time.sleep(min(self.poll_interval, remaining))
 
+    def _mark_pending(self, proc):
+        self._state = ("disabling" if proc.poll() is None and self._kernel_state() == "disabled"
+                       else "enabled")
+
+    def _finish_stop(self, proc, deadline):
+        """Only release ownership after both kernel detach and child reaping."""
+        detached = self._wait_kernel_state("disabled", max(0.0, deadline - time.monotonic()))
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except (subprocess.TimeoutExpired, ProcessLookupError):
+                pass
+        if proc.poll() is None:
+            self._event("reap_pending", detached=detached)
+            return False
+        return detached
+
     def _clear_owned(self) -> None:
         self._proc = None
         self._active_policy = None
@@ -298,13 +315,14 @@ class ScxBackend:
         self._event("stop_requested", reason=reason, exit_before=proc.poll())
         self._state = "disabling"
         self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()))
-        stopped = self._wait_kernel_state("disabled", max(0.0, deadline - time.monotonic()))
-        self._event("stop_result", reason=reason, exit_code=proc.poll(), detached=stopped)
+        stopped = self._finish_stop(proc, deadline)
+        self._event("stop_result", reason=reason, exit_code=proc.poll(), detached=self._kernel_state() == "disabled",
+                    reaped=proc.poll() is not None)
         if not stopped:
             # Keep ownership information: never launch a second scheduler while
             # the kernel still reports the previous one as active.
-            self._state = "enabled"
-            LOG.error("sched_ext did not reach disabled state after stopping %s", self._active_policy)
+            self._mark_pending(proc)
+            LOG.error("detach or child reaping still pending for %s", self._active_policy)
             return False
         self._clear_owned()
         self._state = "disabled"
@@ -370,23 +388,23 @@ class ScxBackend:
                 reason = f"{policy} exited before registration (exit={return_code}, state={state}, ops={ops})"
                 cleanup_deadline = time.monotonic() + cleanup_budget
                 self._terminate_process(proc, timeout=max(0.0, cleanup_deadline - time.monotonic()))
-                stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
+                stopped = self._finish_stop(proc, cleanup_deadline)
                 if stopped:
                     self._clear_owned()
                     self._state = "disabled"
                 else:
-                    self._state = "enabled"
+                    self._mark_pending(proc)
                 return False, reason, int((time.monotonic() - started) * 1000)
             if state == "enabled" and ops not in {expected_ops, policy}:
                 reason = f"kernel registered unexpected sched_ext ops={ops!r} for {policy}"
                 cleanup_deadline = time.monotonic() + cleanup_budget
                 self._terminate_process(proc, timeout=max(0.01, cleanup_deadline - time.monotonic()))
-                stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
+                stopped = self._finish_stop(proc, cleanup_deadline)
                 if stopped:
                     self._clear_owned()
                     self._state = "disabled"
                 else:
-                    self._state = "enabled"
+                    self._mark_pending(proc)
                 return False, reason, int((time.monotonic() - started) * 1000)
             remaining = deadline - time.monotonic()
             if remaining > 0:
@@ -395,12 +413,12 @@ class ScxBackend:
         reason = f"{policy} did not register within {start_budget:.1f}s"
         cleanup_deadline = time.monotonic() + cleanup_budget
         self._terminate_process(proc, timeout=max(0.01, cleanup_deadline - time.monotonic()))
-        stopped = self._wait_kernel_state("disabled", max(0.0, cleanup_deadline - time.monotonic()))
+        stopped = self._finish_stop(proc, cleanup_deadline)
         if stopped:
             self._clear_owned()
             self._state = "disabled"
         else:
-            self._state = "enabled"
+            self._mark_pending(proc)
         return False, reason, int((time.monotonic() - started) * 1000)
 
     def _refresh_locked(self) -> None:
@@ -409,6 +427,12 @@ class ScxBackend:
             if state != "enabled":
                 self._external_active = False
                 self._external_ops = None
+                self._state = "disabled"
+            return
+        if self._state == "disabling" and self._proc is not None:
+            if self._proc.poll() is not None and self._kernel_state() == "disabled":
+                self._event("child_reaped", exit_code=self._proc.poll())
+                self._clear_owned()
                 self._state = "disabled"
             return
         if self._state != "enabled" or self._proc is None:
@@ -442,14 +466,15 @@ class ScxBackend:
             state,
             ops,
         )
+        deadline = time.monotonic() + self.stop_timeout
         self._terminate_process(proc)
-        if self._wait_kernel_state("disabled", self.stop_timeout):
+        if self._finish_stop(proc, deadline):
             self._clear_owned()
             self._state = "disabled"
         else:
             # Keep ownership information and report enabled until sysfs confirms
             # that the kernel detached; future apply calls will be rejected.
-            self._state = "enabled"
+            self._mark_pending(proc)
 
     def _monitor_loop(self) -> None:
         while not self._stop_monitor.wait(self.watchdog_interval):
@@ -540,7 +565,7 @@ class ScxBackend:
             self._event("load_failed", target=policy, previous=previous, detail=reason)
             rollback_message = ""
             remaining = deadline - time.monotonic()
-            if previous and self._kernel_state() == "disabled" and remaining > 0.1:
+            if previous and self._proc is None and self._kernel_state() == "disabled" and remaining > 0.1:
                 rollback_cleanup = min(self.stop_timeout, max(0.05, remaining * 0.2))
                 rollback_startup = min(self.startup_timeout, remaining - rollback_cleanup)
                 if rollback_startup > 0.01:
