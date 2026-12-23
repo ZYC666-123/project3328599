@@ -45,14 +45,13 @@ router:
     idle_exit_runq_us: 4000
     # 低 util 高唤醒率即延迟敏感负载（HTTP/Redis 突发）的最小唤醒率门槛。
     latency_wakeup_min: 3000
-  # 当前证据（formal 45 + 分核补采）下 default ≥ simple/rusty 于全部主指标：
-  # 固定 Rusty 使 mixed 的 Redis GET/SET 吞吐下降 ~2.98%/~3.97%，故 mixed 回 default；
-  # HTTP p99 default 1779 < rusty 1810，latency 回 default；idle 无 scx 需求也回 default。
-  # throughput 保留 scx_rusty 作为唯一候选（编译 ~与 default 持平），由 verification 兜底。
-  # 待 A 的 scx_ace 参数化与 C 的梯度摸底产出真实赢家后再改写 policy_map。
+  # 候选搜索已定案（2026-12-23）：simple/rusty/lavd 在全部主指标均不赢 default。
+  # 固定 Rusty 使 mixed GET/SET 降 ~2.98%/3.97%、latency p99 +1.71%；
+  # LAVD 只赢 p50(-7%) 不赢 p99(+0.86%)；编译 rusty +0.17% 噪声内无收益。
+  # 故四类全部回 default，消除一切无谓 scx 切换及其上下文切换开销。
   policy_map:
     latency: default
-    throughput: scx_rusty
+    throughput: default
     mixed: default
     idle: default
   # 学习候选也必须落在 D7 allowlist 内。
