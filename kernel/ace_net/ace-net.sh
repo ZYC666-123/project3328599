@@ -16,9 +16,11 @@ compile() {
 program() {
     tc -j filter show dev "$dev" egress pref "$pref" | python3 -c '
 import json,sys
-ids=[o["id"] for r in json.load(sys.stdin) if r.get("kind")=="bpf"
-     for o in [r.get("options") or r] if "id" in o]
-if len(ids)!=1: raise SystemExit("expected exactly one ACE program")
+rows=json.load(sys.stdin)
+ids=[o["id"] for r in rows if r.get("kind")=="bpf"
+     for o in [r.get("options") or {}, r] if "id" in o]
+ids=list(set(ids))
+if len(ids)!=1: raise SystemExit(f"expected exactly one ACE program: {rows}")
 print(ids[0])'
 }
 show() {

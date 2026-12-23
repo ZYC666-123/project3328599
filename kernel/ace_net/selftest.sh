@@ -6,8 +6,9 @@ ip link add ace-tx type veth peer name ace-rx
 trap 'ip link del ace-tx' EXIT
 ip addr add 192.0.2.1/24 dev ace-tx
 ip link set ace-tx up
+ip link set ace-rx address 02:00:00:00:00:02
 ip link set ace-rx up
-ip neigh add 192.0.2.2 lladdr "$(cat /sys/class/net/ace-rx/address)" nud permanent dev ace-tx
+ip neigh add 192.0.2.2 lladdr 02:00:00:00:00:02 nud permanent dev ace-tx
 bash ace-net.sh attach ace-tx | python3 -c '
 import json, sys
 if json.load(sys.stdin) != {"latency": 0, "bulk": 0}: sys.exit("stale counter")'
