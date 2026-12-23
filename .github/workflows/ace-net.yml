@@ -20,6 +20,8 @@ jobs:
           bash kernel/ace_net/ace-net.sh build
       - name: Exercise veth only in ephemeral netns
         run: |
-          tool=$(find /usr/lib/linux-tools -type f -name bpftool | sort -V | tail -1)
+          tool=$(find -L /usr/lib/linux-tools* -type f -name bpftool -executable | sort -V | tail -1)
+          echo "bpftool=$tool"
           test -x "$tool"
+          "$tool" version
           sudo env PATH="$(dirname "$tool"):$PATH" bash kernel/ace_net/ace-net.sh selftest
