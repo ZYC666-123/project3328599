@@ -24,6 +24,27 @@ class TestKernelObserverSchema(unittest.TestCase):
         }
         self.assertEqual(validate_observation_dict(record), [])
 
+    def test_full_observation_with_v08_fields_matches_interface_contract(self):
+        record = {
+            "ts": 1796000000123,
+            "window_ms": 1000,
+            "util": 0.72,
+            "nr_running": 3.1,
+            "runq_p99_us": 820,
+            "wakeup_rate": 1200,
+            "ctx_switch_rate": 9800,
+            "psi_cpu_some": 0.34,
+            "psi_io_some": 0.05,
+            "psi_cpu_available": True,
+            "psi_io_available": True,
+            "cpuset_count": 16,
+            "cpu_util_max": 0.94,
+            "cpu_util_p95": 0.83,
+            "busy_cpu_count": 3,
+            "cgroups": [{"name": "ace.slice", "weight": 100, "usage_us": 740000}],
+        }
+        self.assertEqual(validate_observation_dict(record), [])
+
     def test_empty_cgroup_list_is_valid_when_no_managed_cgroup_is_configured(self):
         record = {
             "ts": 1796000000123,

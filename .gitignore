@@ -30,6 +30,7 @@ env-fingerprint.json
 # 临时文件夹
 tmp/
 /agent/outputs/
+/agent/chat/
 .deeptutor
 # 不上传的个人阅读文档
 docs/manual-testing.md

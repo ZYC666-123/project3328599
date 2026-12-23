@@ -1,6 +1,6 @@
 # 联调接口契约（INTERFACE）
 
-版本：v0.7 · 2026-12-21 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
+版本：v0.8 · 2026-12-23 · v0.1 由 Agent 侧（B）起草；v0.2 增加切换后验效回滚
 （新增 `rollback` trigger 与运行摘要 `rollbacks` 字段）；v0.3 明确同策略 no-op 不计入
 成功切换，并新增可选的 `noops` / `learning_updates` 摘要字段；v0.4 为 `verification`
 增加可选 `score`，并支持 `learning.reward_mode=binary|graded`；v0.5 将运行摘要升为
@@ -8,7 +8,12 @@ schema `0.2`，新增 `data_quality` 数据可信度块；v0.6 明确 SIGTERM/SI
 默认摘要路径与退出码；v0.7 观测契约新增可选 `runq_samples` 字段，`window_ms` 改为实测
 窗口长度（约 1000 的正整数），并明确 `util` 为整机口径、由 B 用 `cgroups[].usage_us`
 与有效 CPU 数计算 workload 利用率（缺测不得按 0 处理）；真实 scx 后端 `unload` 保留
-已观察到的 fallback 与事件日志。mock 策略服务同步保留 fallback。
+已观察到的 fallback 与事件日志。mock 策略服务同步保留 fallback；v0.8 观测契约新增可选
+可用性/落核/忙碌字段 `psi_cpu_available`、`psi_io_available`、`cpuset_count`、
+`cpu_util_max`、`cpu_util_p95`、`busy_cpu_count`（PSI 缺失保留 `0.0` 兼容占位；局部 CPU
+四字段整组出现或整组省略；P95 采用最近秩；忙核阈值固定 `>= 0.90`），并统一 observer
+默认 `--cgroup-root` 为 `/sys/fs/cgroup/system.slice/ace-workload.scope`、首次读取失败
+写 stderr 告警。
 均为向后兼容增量。
 本文件是 A ↔ B 之间唯一的正式约定：**B 不碰 scx 二进制、不直接读写 `/sys/kernel/sched_ext`；
 A 不改 `agent/` 与 `tests/contract/`。**
@@ -153,6 +158,8 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 {"ts": 1796000000123, "window_ms": 1000, "util": 0.72, "nr_running": 3.1,
  "runq_p99_us": 820, "runq_samples": 240, "wakeup_rate": 1200, "ctx_switch_rate": 9800,
  "psi_cpu_some": 0.34, "psi_io_some": 0.05,
+ "psi_cpu_available": true, "psi_io_available": false,
+ "cpuset_count": 16, "cpu_util_max": 0.94, "cpu_util_p95": 0.83, "busy_cpu_count": 3,
  "cgroups": [{"name": "web", "weight": 100, "usage_us": 740000}]}
 ```
 
@@ -169,6 +176,17 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 | `psi_cpu_some` | float [0,1] | `/proc/pressure/cpu` 的 some avg10 |
 | `psi_io_some` | float [0,1] | `/proc/pressure/io` 的 some avg10 |
 | `cgroups` | array | 受管 cgroup 的 `cpu.weight` 与 `usage_us` |
+| `psi_cpu_available` / `psi_io_available` | bool | 可选：对应 PSI 读数是否有效；`false` 时 `psi_cpu_some`/`psi_io_some` 必须为 `0.0`（仅兼容占位，不表示真实压力）；缺失表示可用性未知（旧日志） |
+| `cpuset_count` | int ≥1 | 可选：目标 cpuset 有效逻辑 CPU 数（与以下三项整组出现或整组省略） |
+| `cpu_util_max` | float [0,1] | 目标 cpuset 内各逻辑 CPU 忙碌率最大值；idle 与 iowait 计为空闲 |
+| `cpu_util_p95` | float [0,1] | 各逻辑 CPU 忙碌率的最近秩（nearest-rank）P95，恒 `<= cpu_util_max`；16 核时等于最大值 |
+| `busy_cpu_count` | int [0, cpuset_count] | 忙碌率 `>= 0.90` 的目标逻辑 CPU 数；阈值固定 0.90，不做配置 |
+
+v0.8 可选字段约定：`cpuset_count`、`cpu_util_max`、`cpu_util_p95`、`busy_cpu_count`
+四字段同窗口整组出现或整组省略；仅当窗口两端 `cpuset.cpus.effective` 一致、计数单调且
+每个目标 CPU 都有有效增量时才输出，缺失时跳过这些特征，不得按 0 推断。上述 CPU 占用率
+包含同核其他任务的活动，workload 自身用量仍取 `cgroups[].usage_us`。Agent 的特征读取与
+分类规则另行接入；无新字段的旧日志仍按旧口径校验与回放。
 
 ### 2.1 workload 利用率（cpuset/cgroup 口径）
 
@@ -181,8 +199,10 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 
 采集契约：数据机必须建立名为 `workload_scope.cgroup_name`（默认 `ace-workload.scope`）的
 cgroup 并让 workload 运行在其内（例如 `systemd-run --scope --unit=ace-workload.scope
---slice=system.slice ...`），observer 的 `--cgroup-root` basename 必须与之一致。缺 cgroup 时
-observer 输出 `cgroups: []`，agent 记 `scope_missing_windows` 并在首个缺测窗口告警。
+--slice=system.slice ...`），observer 的 `--cgroup-root` 默认值为
+`/sys/fs/cgroup/system.slice/ace-workload.scope`（basename 必须与 `workload_scope.cgroup_name`
+一致），首次读取失败会向 stderr 告警。缺 cgroup 时 observer 输出 `cgroups: []`，agent 记
+`scope_missing_windows` 并在首个缺测窗口告警。
 校验门禁：`python -m agent.cli validate observations <path> --require-cgroups
 --cgroup-name ace-workload.scope`（不带参数时保持旧行为）；决策日志的 `features` 保留
 `cgroups`，供回放按本口径复算。
@@ -342,7 +362,10 @@ python3 -m agent.cli validate decisions results/decisions.jsonl
 `{kind, path, records, errors, truncated}`，便于 C 侧脚本直接消费；错误只报行号和
 原因，不修改输入文件。v0.3 的 `apply.noop`、`policy_source`、`learning_context`
 以及降级结果的 `path` / `writes` 也纳入类型校验；v0.4 的 `verification.score`
-额外校验为 `[-1, 1]` 数值；旧版记录缺少这些可选字段仍可通过。
+额外校验为 `[-1, 1]` 数值；v0.8 的 `psi_cpu_available` / `psi_io_available` 校验为
+bool（`false` 时对应 PSI 值必须为 `0.0`）、局部 CPU 四字段整组出现或省略、
+`cpu_util_p95 <= cpu_util_max`、`busy_cpu_count <= cpuset_count`；旧版记录缺少这些
+可选字段仍可通过。
 
 ### 6.2 自适应运行摘要（C 用）
 

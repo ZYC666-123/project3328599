@@ -131,6 +131,57 @@ def validate_observation_dict(data: Any) -> list[str]:
                     if not _is_int(usage) or usage < 0:
                         errors.append(f"{prefix}.usage_us must be an integer >= 0")
 
+    for name in ("psi_cpu_available", "psi_io_available"):
+        if name in data and not isinstance(data[name], bool):
+            errors.append(f"{name} must be a boolean")
+    for value_name, flag_name in (
+        ("psi_cpu_some", "psi_cpu_available"),
+        ("psi_io_some", "psi_io_available"),
+    ):
+        if data.get(flag_name) is False and value_name in data:
+            value = data[value_name]
+            if _is_number(value) and value != 0:
+                errors.append(f"{value_name} must be 0 when {flag_name} is false")
+
+    local_cpu_fields = (
+        "cpuset_count",
+        "cpu_util_max",
+        "cpu_util_p95",
+        "busy_cpu_count",
+    )
+    present_local = [name for name in local_cpu_fields if name in data]
+    if present_local and len(present_local) != len(local_cpu_fields):
+        missing_local = [name for name in local_cpu_fields if name not in data]
+        errors.append(
+            "local CPU fields must appear as a group; missing: "
+            + ", ".join(missing_local)
+        )
+    if "cpuset_count" in data:
+        count = data["cpuset_count"]
+        if not _is_int(count) or count < 1:
+            errors.append("cpuset_count must be an integer >= 1")
+    for name in ("cpu_util_max", "cpu_util_p95"):
+        if name in data:
+            value = data[name]
+            if not _is_number(value):
+                errors.append(f"{name} must be a number")
+            elif not _is_finite_number(value):
+                errors.append(f"{name} must be finite")
+            elif not 0.0 <= value <= 1.0:
+                errors.append(f"{name} must be within [0, 1]")
+    if (
+        _is_finite_number(data.get("cpu_util_max"))
+        and _is_finite_number(data.get("cpu_util_p95"))
+        and data["cpu_util_p95"] > data["cpu_util_max"]
+    ):
+        errors.append("cpu_util_p95 must be <= cpu_util_max")
+    if "busy_cpu_count" in data:
+        busy = data["busy_cpu_count"]
+        if not _is_int(busy) or busy < 0:
+            errors.append("busy_cpu_count must be an integer >= 0")
+        elif _is_int(data.get("cpuset_count")) and busy > data["cpuset_count"]:
+            errors.append("busy_cpu_count must be <= cpuset_count")
+
     return errors
 
 

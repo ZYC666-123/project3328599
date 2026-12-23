@@ -119,6 +119,12 @@ class Observation:
     psi_cpu_some: float = 0.0
     psi_io_some: float = 0.0
     runq_samples: int | None = None
+    psi_cpu_available: bool | None = None
+    psi_io_available: bool | None = None
+    cpuset_count: int | None = None
+    cpu_util_max: float | None = None
+    cpu_util_p95: float | None = None
+    busy_cpu_count: int | None = None
     cgroups: tuple[dict, ...] = ()
 
     def __post_init__(self) -> None:
@@ -136,6 +142,29 @@ class Observation:
             or self.runq_samples < 0
         ):
             raise ValueError("runq_samples must be a non-negative integer or None")
+        for name in ("psi_cpu_available", "psi_io_available"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"{name} must be a boolean or None")
+        for name in ("cpuset_count", "busy_cpu_count"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative integer or None")
+        if self.cpuset_count is not None and self.cpuset_count < 1:
+            raise ValueError("cpuset_count must be a positive integer or None")
+        for name in ("cpu_util_max", "cpu_util_p95"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or (isinstance(value, float) and not math.isfinite(value))
+                or not 0.0 <= value <= 1.0
+            ):
+                raise ValueError(f"{name} must be a finite number in [0, 1] or None")
 
     @classmethod
     def from_dict(cls, data: dict) -> "Observation":
@@ -143,6 +172,10 @@ class Observation:
         if missing:
             raise ValueError(f"observation missing fields: {', '.join(missing)}")
         runq_samples = data.get("runq_samples")
+        cpuset_count = data.get("cpuset_count")
+        cpu_util_max = data.get("cpu_util_max")
+        cpu_util_p95 = data.get("cpu_util_p95")
+        busy_cpu_count = data.get("busy_cpu_count")
         return cls(
             ts=int(data["ts"]),
             window_ms=int(data["window_ms"]),
@@ -154,6 +187,12 @@ class Observation:
             psi_cpu_some=float(data["psi_cpu_some"]),
             psi_io_some=float(data["psi_io_some"]),
             runq_samples=None if runq_samples is None else int(runq_samples),
+            psi_cpu_available=data.get("psi_cpu_available"),
+            psi_io_available=data.get("psi_io_available"),
+            cpuset_count=None if cpuset_count is None else int(cpuset_count),
+            cpu_util_max=None if cpu_util_max is None else float(cpu_util_max),
+            cpu_util_p95=None if cpu_util_p95 is None else float(cpu_util_p95),
+            busy_cpu_count=None if busy_cpu_count is None else int(busy_cpu_count),
             cgroups=tuple(data.get("cgroups") or ()),
         )
 
@@ -171,6 +210,18 @@ class Observation:
         }
         if self.runq_samples is not None:
             data["runq_samples"] = self.runq_samples
+        if self.psi_cpu_available is not None:
+            data["psi_cpu_available"] = self.psi_cpu_available
+        if self.psi_io_available is not None:
+            data["psi_io_available"] = self.psi_io_available
+        if self.cpuset_count is not None:
+            data["cpuset_count"] = self.cpuset_count
+        if self.cpu_util_max is not None:
+            data["cpu_util_max"] = self.cpu_util_max
+        if self.cpu_util_p95 is not None:
+            data["cpu_util_p95"] = self.cpu_util_p95
+        if self.busy_cpu_count is not None:
+            data["busy_cpu_count"] = self.busy_cpu_count
         if include_cgroups:
             data["cgroups"] = list(self.cgroups)
         return data

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for workload-scope utilization (interface v0.7 §2.1)."""
+"""Tests for workload-scope utilization (interface v0.8 §2.1)."""
 
 from __future__ import annotations
 
