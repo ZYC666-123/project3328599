@@ -20,7 +20,7 @@
 #include "cpu_window.h"
 
 #define DEFAULT_OUTPUT "/var/lib/ace/observations.jsonl"
-#define DEFAULT_CGROUP_ROOT "/sys/fs/cgroup/ace.slice"
+#define DEFAULT_CGROUP_ROOT "/sys/fs/cgroup/system.slice/ace-workload.scope"
 #define WINDOW_MS 1000
 #define SUBSAMPLES 10
 #define SUBSAMPLE_NS 100000000L
@@ -160,7 +160,7 @@ static bool read_psi_avg10(const char *path, double *value)
     return ok;
 }
 
-static int read_cgroup_usage(const char *root, char *name, size_t name_size,
+static int try_cgroup_usage(const char *root, char *name, size_t name_size,
                              unsigned int *weight, __u64 *usage)
 {
     char stat_path[4096];
@@ -207,6 +207,20 @@ static int read_cgroup_usage(const char *root, char *name, size_t name_size,
     if (snprintf(name, name_size, "%s", base) >= (int)name_size)
         return -ENAMETOOLONG;
     return 1;
+}
+
+static int read_cgroup_usage(const char *root, char *name, size_t name_size,
+                             unsigned int *weight, __u64 *usage)
+{
+    static bool warned;
+    int rc = try_cgroup_usage(root, name, name_size, weight, usage);
+    if (rc != 1 && !warned) {
+        fprintf(stderr, "ace-observer: warning: --cgroup-root=%s: cannot read valid "
+                "cpu.stat usage_usec or cpu.weight; check scope and cgroup v2 controllers\n",
+                root ? root : "(null)");
+        warned = true;
+    }
+    return rc;
 }
 
 static void write_json_string(FILE *file, const char *value)

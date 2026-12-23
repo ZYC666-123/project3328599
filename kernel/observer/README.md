@@ -40,7 +40,7 @@ sudo systemctl enable --now ace-observer
 ```bash
 sudo /usr/local/bin/ace-observer \
   --output /var/lib/ace/observations.jsonl \
-  --cgroup-root /sys/fs/cgroup/ace.slice
+  --cgroup-root /sys/fs/cgroup/system.slice/ace-workload.scope
 ```
 
 若实验环境的受管 cgroup 路径不同，替换 `--cgroup-root`。找不到该 cgroup 时仍会持续输出观测记录，但 `cgroups` 为 `[]`；这不满足需要 cgroup 数据的完整验收。
@@ -116,3 +116,6 @@ sudo python3 -m agent.cli validate observations "$capture/observations.jsonl"
 这些值包含同核其他任务的活动。目标任务本身的用量仍取 cgroups[].usage_us。每条记录还有 `psi_cpu_available`、`psi_io_available`，为 false 时原有对应 PSI 零值只是兼容占位。旧数据没有标志时可用性未知。Agent 的特征读取和分类规则由 B 侧另行接入。
 
 在本目录独立测试统计逻辑可运行 `cc -std=c11 -Wall -Wextra -Werror tests/cpu_window_test.c -o /tmp/ace-cpu-test && /tmp/ace-cpu-test`。完整构建仍需 libbpf、内核 BTF 与原 Makefile 的工具链。分发 observer.c 时一并携带 cpu_window.h。
+
+
+首次读取 cpu.stat 或 cpu.weight 失败时，Observer 向 stderr 输出一次含 --cgroup-root 的警告。每个窗口继续尝试读取，恢复后需要两个有效采样点计算增量。启动时 scope 可能尚未创建，验收以负载运行期间的记录为准。
