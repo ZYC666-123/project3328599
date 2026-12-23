@@ -381,14 +381,47 @@ def _validate_file(
     }
 
 
-def validate_observations(path: str | Path, error_limit: int = 100) -> dict:
-    return _validate_file(
+def validate_observations(
+    path: str | Path,
+    error_limit: int = 100,
+    *,
+    require_cgroups: bool = False,
+    cgroup_name: str | None = None,
+) -> dict:
+    counts = {"present": 0, "matched": 0}
+
+    def _validator(data) -> list[str]:
+        errors = validate_observation_dict(data)
+        if not isinstance(data, dict):
+            return errors
+        cgroups = data.get("cgroups")
+        present = isinstance(cgroups, list) and bool(cgroups)
+        matched = present and cgroup_name is not None and any(
+            isinstance(item, dict) and item.get("name") == cgroup_name
+            for item in cgroups
+        )
+        if present:
+            counts["present"] += 1
+        if matched:
+            counts["matched"] += 1
+        gate = require_cgroups or cgroup_name is not None
+        if gate and not present:
+            errors.append("cgroups must contain at least one workload cgroup")
+        elif gate and cgroup_name is not None and not matched:
+            errors.append(f"cgroups missing workload cgroup '{cgroup_name}'")
+        return errors
+
+    result = _validate_file(
         path,
         "observations",
-        validate_observation_dict,
+        _validator,
         error_limit,
         monotonic="strict",
     )
+    result["cgroups_present"] = counts["present"]
+    if cgroup_name is not None:
+        result["cgroups_matched"] = counts["matched"]
+    return result
 
 
 def validate_decisions(path: str | Path, error_limit: int = 100) -> dict:

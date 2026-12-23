@@ -317,5 +317,47 @@ class TestDecisionValidation(unittest.TestCase):
             self.assertTrue(result["truncated"])
 
 
+class TestValidateObservationsCgroupsGate(unittest.TestCase):
+    def _write(self, data: list[dict]) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "observations.jsonl"
+        path.write_text("".join(json.dumps(item) + "\n" for item in data), encoding="utf-8")
+        return path
+
+    def test_default_accepts_empty_cgroups_and_reports_counts(self) -> None:
+        path = self._write([observation(ts=1000, cgroups=[]), observation(ts=2000)])
+        result = validate_observations(path)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["cgroups_present"], 0)
+        self.assertNotIn("cgroups_matched", result)
+
+    def test_require_cgroups_rejects_empty_array_and_missing_field(self) -> None:
+        cg = [{"name": "ace-workload.scope", "weight": 100, "usage_us": 5_000_000}]
+        path = self._write(
+            [
+                observation(ts=1000, cgroups=cg),
+                observation(ts=2000, cgroups=[]),
+                observation(ts=3000),
+            ]
+        )
+        result = validate_observations(path, require_cgroups=True)
+        self.assertEqual(result["cgroups_present"], 1)
+        self.assertEqual([error["line"] for error in result["errors"]], [2, 3])
+        self.assertIn("at least one workload cgroup", result["errors"][0]["error"])
+
+    def test_cgroup_name_requires_match(self) -> None:
+        other = [{"name": "other.scope", "weight": 100, "usage_us": 5_000_000}]
+        wanted = [{"name": "ace-workload.scope", "weight": 100, "usage_us": 5_000_000}]
+        path = self._write(
+            [observation(ts=1000, cgroups=other), observation(ts=2000, cgroups=wanted)]
+        )
+        result = validate_observations(path, cgroup_name="ace-workload.scope")
+        self.assertEqual(result["cgroups_present"], 2)
+        self.assertEqual(result["cgroups_matched"], 1)
+        self.assertEqual([error["line"] for error in result["errors"]], [1])
+        self.assertIn("ace-workload.scope", result["errors"][0]["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

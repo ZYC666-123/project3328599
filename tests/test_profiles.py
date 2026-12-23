@@ -71,12 +71,12 @@ class L2ProfileTest(unittest.TestCase):
         self.assertAlmostEqual(config.idle_exit_util, 0.12)
         self.assertAlmostEqual(config.idle_exit_runq_us, 4000.0)
 
-    def test_default_policy_is_the_incumbent_for_regressing_classes(self) -> None:
+    def test_default_policy_is_the_incumbent_for_all_classes(self) -> None:
         config = router_config_from_profile(self.profile)
         self.assertEqual(config.policy_map["latency"], "default")
         self.assertEqual(config.policy_map["mixed"], "default")
         self.assertEqual(config.policy_map["idle"], "default")
-        self.assertEqual(config.policy_map["throughput"], "scx_rusty")
+        self.assertEqual(config.policy_map["throughput"], "default")
 
     def test_l2_verification_enabled_and_calibrated(self) -> None:
         profile = self.profile

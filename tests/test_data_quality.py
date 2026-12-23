@@ -232,5 +232,18 @@ class TestJsonlSummaryIntegration(unittest.TestCase):
             self.assertIn("no observation windows", quality["reasons"])
 
 
+class TestScopeMissingQuality(unittest.TestCase):
+    def test_scope_missing_windows_warn_and_count(self) -> None:
+        quality = build_data_quality(
+            observed_stats(3, scope_missing_windows=3)
+        )
+        self.assertEqual(quality["scope_missing_windows"], 3)
+        self.assertEqual(quality["verdict"], "warn")
+        self.assertTrue(quality["reportable"])
+        self.assertTrue(
+            any("workload cgroup data missing" in reason for reason in quality["reasons"])
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
