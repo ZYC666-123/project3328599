@@ -4,6 +4,20 @@ import subprocess
 import sys
 
 
+def program_id(rows):
+    ids = set()
+    for row in rows:
+        if row.get("kind") != "bpf":
+            continue
+        options = row.get("options") or {}
+        for info in (options.get("prog") or {}, options, row):
+            if "id" in info:
+                ids.add(int(info["id"]))
+    if len(ids) != 1:
+        raise ValueError("expected exactly one tc program")
+    return ids.pop()
+
+
 def query(*args):
     data = json.loads(subprocess.check_output(["bpftool", "-j", *args]))
     if isinstance(data, list):
@@ -30,4 +44,7 @@ def counts(program_id):
 
 
 if __name__ == "__main__":
-    print(json.dumps(counts(sys.argv[1])))
+    if sys.argv[1] == "--program":
+        print(program_id(json.load(sys.stdin)))
+    else:
+        print(json.dumps(counts(sys.argv[1])))
