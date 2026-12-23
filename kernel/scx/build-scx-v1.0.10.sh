@@ -5,9 +5,28 @@ set -euo pipefail
 
 TAG="v1.0.10"
 REPO_URL="https://github.com/sched-ext/scx.git"
+PINNED_SHA="c0d26f97df64b1074a2533c3a3af21a11cc47aff"
 EXPECTED_KERNEL="${ACE_EXPECTED_KERNEL:-6.12.119}"
 WORK_DIR="${SCX_WORK_DIR:-${HOME}/src/scx-${TAG}}"
-OUT_DIR="${SCX_OUT_DIR:-${HOME}/ace-scx-artifacts/${TAG}}"
+
+usage() {
+  echo "Usage: bash build-scx-v1.0.10.sh [--lavd-only]"
+}
+
+lavd_only=0
+case "${1:-}" in
+  "") ;;
+  --help|-h) usage; exit 0 ;;
+  --lavd-only) lavd_only=1; shift ;;
+  *) usage >&2; exit 2 ;;
+esac
+[[ $# -eq 0 ]] || { usage >&2; exit 2; }
+
+if (( lavd_only )); then
+  OUT_DIR="${SCX_OUT_DIR:-${HOME}/ace-scx-artifacts/${TAG}-lavd}"
+else
+  OUT_DIR="${SCX_OUT_DIR:-${HOME}/ace-scx-artifacts/${TAG}}"
+fi
 
 fail() {
   echo "ERROR: $*" >&2
@@ -39,8 +58,15 @@ fi
 ACTUAL_TAG="$(git -C "$WORK_DIR" describe --tags --exact-match)"
 [[ "$ACTUAL_TAG" == "$TAG" ]] || fail "expected $TAG, found $ACTUAL_TAG"
 SOURCE_SHA="$(git -C "$WORK_DIR" rev-parse HEAD)"
+if (( lavd_only )); then
+  [[ "$SOURCE_SHA" == "$PINNED_SHA" ]] || fail "unexpected source commit for $TAG: $SOURCE_SHA"
+  [[ -z "$(git -C "$WORK_DIR" status --porcelain --untracked-files=no)" ]] ||
+    fail "tracked SCX sources have local changes"
+fi
 
 mkdir -p "$OUT_DIR/bin"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 cd "$WORK_DIR"
 
 build=build
@@ -52,6 +78,26 @@ fi
 setup=()
 if [[ -f "$build/meson-private/coredata.dat" ]]; then setup+=(--reconfigure); fi
 CC=clang meson setup "${setup[@]}" "$build" --prefix "$OUT_DIR" --buildtype release "${scx_options[@]}"
+if (( lavd_only )); then
+  meson compile -C "$build" scx_lavd
+  LAVD="$WORK_DIR/$build/release/scx_lavd"
+  [[ -x "$LAVD" ]] || fail "scx_lavd build output missing: $LAVD"
+  "$LAVD" --help >/dev/null
+  install -m 0755 "$LAVD" "$OUT_DIR/bin/scx_lavd"
+  (cd "$OUT_DIR/bin" && sha256sum scx_lavd > SHA256SUMS.lavd)
+  cat > "$OUT_DIR/manifest-lavd.txt" <<EOF
+scx_tag=$TAG
+scx_source_commit=$SOURCE_SHA
+scx_offline=${SCX_OFFLINE:-0}
+kernel_release=$KERNEL
+architecture=$(uname -m)
+build_host=$(hostname)
+built_at=$(date -Is)
+EOF
+  cat "$OUT_DIR/bin/SHA256SUMS.lavd"
+  echo "LAVD package: $OUT_DIR"
+  exit 0
+fi
 meson compile -C "$build" scx_simple scx_rusty
 
 SIMPLE="$WORK_DIR/$build/scheds/c/scx_simple"
