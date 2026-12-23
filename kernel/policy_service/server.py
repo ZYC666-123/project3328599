@@ -214,7 +214,8 @@ def main(argv=None):
     parser.add_argument("--scx-btf-path",default="/sys/kernel/btf/vmlinux")
     parser.add_argument("--scx-log-dir",default="/var/log/ace/scx")
     parser.add_argument("--scx-startup-timeout",type=float,default=2.0)
-    parser.add_argument("--scx-stop-timeout",type=float,default=0.5)
+    parser.add_argument("--scx-stop-timeout", type=float, default=None,
+                        help="Override stop budget (default 0.5s, standalone LAVD unload 2s)")
     parser.add_argument("--expected-kernel",default="6.12.119")
     parser.add_argument("--allow-other-kernels",action="store_true",help="disable the 6.12.119 guard for a deliberate compatibility test")
     parser.add_argument("--socket",default=os.environ.get("ACE_POLICY_SOCK","/run/ace/policy.sock"))

@@ -115,6 +115,78 @@ class ScxBackendTests(unittest.TestCase):
         self.assertIsNone(self.backend._proc)
         self.assertTrue(self.backend.unload()["ok"])
 
+    def test_lavd_unload_waits_for_delayed_reap_six_times(self):
+        # Model the R5 ordering: sysfs detaches first, waitpid succeeds
+        # only after the old 500 ms deadline. No workload retries.
+        from unittest.mock import patch
+        (self.bin_dir / "scx_lavd").touch(mode=0o755)
+        self.backend.close()
+        self.backend = self.make_backend(stop_timeout=None)
+        for _ in range(6):
+            self.assertTrue(self.backend.apply("scx_lavd")["ok"])
+            proc = self.backend._proc
+            clock = [0.0]
+            def detach():
+                self.state_file.write_text("disabled")
+                self.ops_file.write_text("")
+            def wait(timeout):
+                clock[0] += min(timeout, 0.65 - clock[0])
+                if clock[0] < 0.65:
+                    raise subprocess.TimeoutExpired("scx_lavd", timeout)
+                proc.returncode = 0
+                return 0
+            with patch("scx_backend.time.monotonic", side_effect=lambda: clock[0]), \
+                    patch.object(proc, "terminate", detach), patch.object(proc, "wait", wait), \
+                    patch.object(proc, "kill") as kill:
+                result = self.backend.unload()
+            self.assertTrue(result["ok"], result)
+            kill.assert_not_called()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIsNone(self.backend._proc)
+
+    def test_lavd_reap_deadline_is_bounded_and_retains_ownership(self):
+        from unittest.mock import patch
+        (self.bin_dir / "scx_lavd").touch(mode=0o755)
+        self.backend.close()
+        self.backend = self.make_backend(stop_timeout=None)
+        self.assertTrue(self.backend.apply("scx_lavd")["ok"])
+        proc = self.backend._proc
+        clock = [0.0]
+        def detach():
+            self.state_file.write_text("disabled")
+            self.ops_file.write_text("")
+        def wait(timeout):
+            clock[0] += timeout
+            raise subprocess.TimeoutExpired("scx_lavd", timeout)
+        with patch("scx_backend.time.monotonic", side_effect=lambda: clock[0]), \
+                patch.object(proc, "terminate", detach), patch.object(proc, "wait", wait), \
+                patch.object(proc, "kill"):
+            self.assertEqual(self.backend.unload()["error"]["code"], "E_BUSY")
+        self.assertAlmostEqual(clock[0], 2.0)
+        self.assertIs(self.backend._proc, proc)
+        self.assertEqual(self.backend.apply("scx_simple")["error"]["code"], "E_BUSY")
+        proc.returncode = -9
+        self.assertEqual(self.backend.status()["state"], "disabled")
+        self.assertIsNone(self.backend._proc)
+
+    def test_lavd_exit_at_term_boundary_is_reaped_without_kill(self):
+        from unittest.mock import patch
+        (self.bin_dir / "scx_lavd").touch(mode=0o755)
+        self.assertTrue(self.backend.apply("scx_lavd")["ok"])
+        proc = self.backend._proc
+        def wait(timeout):
+            self.assertLessEqual(timeout, 0.025 + 1e-9)  # explicit 50 ms override
+            proc.returncode = 0
+            raise subprocess.TimeoutExpired("scx_lavd", timeout)
+        def detach():
+            self.state_file.write_text("disabled")
+            self.ops_file.write_text("")
+        with patch.object(proc, "terminate", detach), patch.object(proc, "wait", wait), \
+                patch.object(proc, "kill") as kill:
+            self.assertTrue(self.backend.unload()["ok"])
+        kill.assert_not_called()
+        self.assertIsNone(self.backend._proc)
+
     def test_repeated_real_child_reaping(self):
         def launch(command, **kwargs):
             self.state_file.write_text("enabled\n")
@@ -210,9 +282,21 @@ class ScxBackendTests(unittest.TestCase):
         for name in ("scx_lavd", "scx_bpfland"):
             binary = self.bin_dir / name
             binary.touch(mode=0o644)
+            # Windows ignores the POSIX executable bit. Emulate X_OK only
+            # for this fixture; Linux still checks the actual mode.
+            if os.name == "nt":
+                from unittest.mock import patch
+                access = os.access
+                denied = patch("scx_backend.os.access", side_effect=lambda path, mode:
+                               False if mode == os.X_OK and Path(path) == binary
+                               else access(path, mode))
+                denied.start()
+                self.addCleanup(denied.stop)
             self.assertNotIn(name, [p["name"] for p in self.backend.policies()])
             self.assertEqual(self.backend.apply(name)["error"]["code"], "E_LOAD_FAIL")
             self.assertEqual(self.backend.apply(name, {"x": 1})["error"]["code"], "E_PARAM")
+            if os.name == "nt":
+                denied.stop()
             binary.chmod(0o755)
         self.assertIsNone(first.poll())
         for name in ("scx_lavd", "scx_bpfland", "scx_rusty"):
