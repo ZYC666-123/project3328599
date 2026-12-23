@@ -35,7 +35,24 @@ A 不改 `agent/` 与 `tests/contract/`。**
   {"name": "scx_rusty",  "version": "1.0", "switch_cost_ms": 300, "params_schema": {}},
   {"name": "scx_lavd",   "version": "1.0", "switch_cost_ms": 400, "params_schema": {}},
   {"name": "scx_bpfland","version": "1.0", "switch_cost_ms": 350, "params_schema": {}},
-  {"name": "scx_ace",    "version": "0.1", "switch_cost_ms": 450, "params_schema": {}}
+  {"name": "scx_ace",    "version": "0.1", "switch_cost_ms": 450,
+   "params_schema": {
+     "type": "object",
+     "properties": {
+       "slice_us":   {"type": "integer", "minimum": 500, "maximum": 50000, "default": 4000},
+       "preempt_us": {"type": "integer", "minimum": 0,   "maximum": 50000, "default": 0},
+       "affinity":   {"type": "string",  "enum": ["none", "llc"], "default": "none"}
+     },
+     "additionalProperties": false,
+     "x-ace-presets": {
+       "slice-1ms":  {"slice_us": 1000,  "preempt_us": 0, "affinity": "none"},
+       "slice-2ms":  {"slice_us": 2000,  "preempt_us": 0, "affinity": "none"},
+       "slice-4ms":  {"slice_us": 4000,  "preempt_us": 0, "affinity": "none"},
+       "slice-8ms":  {"slice_us": 8000,  "preempt_us": 0, "affinity": "none"},
+       "slice-16ms": {"slice_us": 16000, "preempt_us": 0, "affinity": "none"}
+     }
+   }
+  }
 ]
 ```
 
@@ -161,6 +178,14 @@ Agent 以只读方式 tail。字段名一次定死，语义变更必须升版本
 `usage_us` 缺失）不得按 0 处理**：该窗口标记为缺测，规则侧跳过或降级，不参与分类，
 待 A 补齐 workload cgroup 归属后以补采数据验证。旧日志（无 `cgroups`/`runq_samples`）
 仍可按旧口径回放。
+
+采集契约：数据机必须建立名为 `workload_scope.cgroup_name`（默认 `ace-workload.scope`）的
+cgroup 并让 workload 运行在其内（例如 `systemd-run --scope --unit=ace-workload.scope
+--slice=system.slice ...`），observer 的 `--cgroup-root` basename 必须与之一致。缺 cgroup 时
+observer 输出 `cgroups: []`，agent 记 `scope_missing_windows` 并在首个缺测窗口告警。
+校验门禁：`python -m agent.cli validate observations <path> --require-cgroups
+--cgroup-name ace-workload.scope`（不带参数时保持旧行为）；决策日志的 `features` 保留
+`cgroups`，供回放按本口径复算。
 
 ## 3. 决策日志（B 侧产出，C 侧只读消费）
 
