@@ -131,7 +131,8 @@ class ScxBackendTests(unittest.TestCase):
             return proc
 
         backend = self.make_backend(popen_factory=launch, stop_timeout=1)
-        self.addCleanup(backend.close)
+        self.backend.close()
+        self.backend = backend
         for _ in range(6):
             self.assertTrue(backend.apply("scx_simple")["ok"])
             proc = backend._proc
