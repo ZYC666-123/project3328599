@@ -94,6 +94,22 @@ class ScxBackendTests(unittest.TestCase):
         self.factory = FakePopenFactory(self.state_file, self.ops_file)
         self.backend = self.make_backend()
 
+    def test_unsupported_kernel_shutdown_without_sched_ext(self):
+        backend = self.make_backend(kernel_release="6.6.0-stock",
+                                    sysfs_root=str(self.sysfs / "absent"))
+        self.assertEqual(backend.apply("scx_simple")["error"]["code"], "E_NOT_SUPPORTED")
+        self.assertEqual(backend.unload()["error"]["code"], "E_BUSY")
+        with self.assertLogs("ace.policy_service.scx", level="INFO") as captured:
+            backend.close()
+        self.assertIn("shutdown_no_sched_ext", captured.output[0])
+        self.assertFalse(any(r.levelname == "ERROR" for r in captured.records))
+        self.assertEqual(self.factory.processes, [])
+
+    def test_supported_kernel_missing_sysfs_still_reports_shutdown_error(self):
+        backend = self.make_backend(sysfs_root=str(self.sysfs / "absent"))
+        with self.assertLogs("ace.policy_service.scx", level="ERROR"):
+            backend.close()
+
     def test_delayed_exit_preserves_handle_until_refresh(self):
         from unittest.mock import Mock
         self.assertTrue(self.backend.apply("scx_simple")["ok"])
