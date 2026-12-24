@@ -612,6 +612,18 @@ class ScxBackend:
             self._monitor.join(timeout=max(1.0, self.watchdog_interval * 2))
         if self._external_active:
             return
+        # A rejected kernel cannot apply a policy. Do not issue an unload
+        # on shutdown when sched_ext itself is absent. Keep errors on a
+        # supported host, unreadable sysfs or pending child ownership.
+        if (self.expected_kernel and not self.kernel_release.startswith(self.expected_kernel)
+                and self._proc is None and self._state == "disabled" and not self._fallback):
+            try:
+                self.sysfs_root.stat()
+            except FileNotFoundError:
+                self._event("shutdown_no_sched_ext", kernel=self.kernel_release)
+                return
+            except OSError:
+                pass
         try:
             result = self.unload(reason="shutdown")
             if not result.get("ok"):
