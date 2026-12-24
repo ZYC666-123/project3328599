@@ -79,11 +79,13 @@ verification:
   retry_cooldown_ms: 60000
 
 # 显式 cgroup 动作默认关闭；只允许写 allowed_paths 中已存在的 cgroup。
+# 2026-12-24：旧占位 ace.slice 已过期；受管 workload scope 实际位于
+# system.slice/ace-workload.scope（root=/sys/fs/cgroup 下的相对路径）。
 resource_control:
   enabled: false
   root: /sys/fs/cgroup
   allowed_paths:
-    - ace.slice
+    - system.slice/ace-workload.scope
 
 paths:
   decisions: results/decisions-l2.jsonl
