@@ -84,7 +84,7 @@ class ScxBackend:
         expected_kernel: str | None = "6.12.119",
         log_dir: str = "/var/log/ace/scx",
         startup_timeout: float = 2.0,
-        stop_timeout: float = 0.5,
+        stop_timeout: float | None = None,
         poll_interval: float = 0.1,
         watchdog_interval: float = 0.5,
         popen_factory: Callable = subprocess.Popen,
@@ -94,6 +94,13 @@ class ScxBackend:
     ):
         if require_root and os.geteuid() != 0:
             raise PermissionError("real sched_ext backend must run as root")
+        # LAVD can detach before all its userspace threads have exited.
+        # Only standalone unload gets the longer default. Explicit operator
+        # overrides and the shared apply/rollback deadline remain authoritative.
+        self._default_stop_budget = stop_timeout is None
+        self.lavd_unload_timeout = 2.0 if stop_timeout is None else stop_timeout
+        if stop_timeout is None:
+            stop_timeout = 0.5
         if startup_timeout <= 0 or stop_timeout <= 0 or poll_interval <= 0:
             raise ValueError("timeouts and poll_interval must be positive")
 
@@ -130,7 +137,8 @@ class ScxBackend:
                 self._external_ops,
             )
         self._event("monitor_config", enabled=start_monitor, interval_s=watchdog_interval,
-                    startup_timeout_s=startup_timeout, stop_timeout_s=stop_timeout)
+                    startup_timeout_s=startup_timeout, stop_timeout_s=stop_timeout,
+                    lavd_unload_timeout_s=self.lavd_unload_timeout)
         if start_monitor:
             self._monitor = threading.Thread(
                 target=self._monitor_loop,
@@ -218,7 +226,7 @@ class ScxBackend:
             except OSError:
                 pass
 
-    def _terminate_process(self, proc, timeout: float | None = None) -> None:
+    def _terminate_process(self, proc, timeout: float | None = None, *, lavd_grace=False) -> None:
         """Stop a scheduler process within one shared time budget.
 
         Reserve part of the budget for SIGKILL and the caller's sysfs detach
@@ -234,6 +242,12 @@ class ScxBackend:
         except ProcessLookupError:
             return
 
+        # Record the available budget even when SIGTERM completed synchronously.
+        # LAVD v1.0.10 checks its shutdown flag around a 1s recv_timeout.
+        # Keep 400ms for escalation and detach, even if SIGTERM itself was slow.
+        if lavd_grace:
+            grace = max(0.0, deadline - time.monotonic() - 0.4)
+            self._event("term_wait", grace_s=grace, reserve_s=0.4)
         # SIGTERM may finish the child while terminate() itself consumes the
         # remaining stop budget. Check before escalating: an already-exited
         # process must never receive SIGKILL merely because the 50 ms budget
@@ -242,7 +256,7 @@ class ScxBackend:
             return
 
         remaining = max(0.0, deadline - time.monotonic())
-        graceful_wait = remaining * 0.5
+        graceful_wait = max(0.0, remaining - 0.4) if lavd_grace else remaining * 0.5
         if graceful_wait > 0:
             try:
                 proc.wait(timeout=graceful_wait)
@@ -252,6 +266,9 @@ class ScxBackend:
             except ProcessLookupError:
                 return
 
+        # Exit may race the TimeoutExpired boundary. poll() also reaps.
+        if proc.poll() is not None:
+            return
         try:
             self._event("kill_requested", signal="SIGKILL")
             proc.kill()
@@ -288,16 +305,17 @@ class ScxBackend:
 
     def _finish_stop(self, proc, deadline):
         """Only release ownership after both kernel detach and child reaping."""
-        detached = self._wait_kernel_state("disabled", max(0.0, deadline - time.monotonic()))
+        # A child may already be waitable while sysfs is still transitioning.
+        # Reap first, then use only the remaining budget for detach.
         if proc.poll() is None:
             try:
                 proc.wait(timeout=max(0.0, deadline - time.monotonic()))
             except (subprocess.TimeoutExpired, ProcessLookupError):
                 pass
         if proc.poll() is None:
-            self._event("reap_pending", detached=detached)
+            self._event("reap_pending", detached=self._kernel_state() == "disabled")
             return False
-        return detached
+        return self._wait_kernel_state("disabled", max(0.0, deadline - time.monotonic()))
 
     def _clear_owned(self) -> None:
         self._proc = None
@@ -311,13 +329,24 @@ class ScxBackend:
         if proc is None:
             return self._kernel_state() == "disabled"
         budget = self.stop_timeout if timeout is None else max(0.0, timeout)
-        deadline = time.monotonic() + budget
-        self._event("stop_requested", reason=reason, exit_before=proc.poll())
+        if timeout is None and self._active_policy == "scx_lavd":
+            budget = self.lavd_unload_timeout
+        started = time.monotonic()
+        deadline = started + budget
+        self._event("stop_requested", reason=reason, exit_before=proc.poll(), budget_s=budget)
         self._state = "disabling"
-        self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()))
-        stopped = self._finish_stop(proc, deadline)
-        self._event("stop_result", reason=reason, exit_code=proc.poll(), detached=self._kernel_state() == "disabled",
-                    reaped=proc.poll() is not None)
+        lavd_grace = (timeout is None and self._default_stop_budget
+                      and self._active_policy == "scx_lavd" and reason == "unload")
+        self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()),
+                                lavd_grace=lavd_grace)
+        self._finish_stop(proc, deadline)
+        exit_code = proc.poll()
+        detached = self._kernel_state() == "disabled"
+        # Both may become observable at the final poll after the timed wait.
+        stopped = exit_code is not None and detached
+        self._event("stop_result", reason=reason, exit_code=exit_code, detached=detached,
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                    reaped=exit_code is not None)
         if not stopped:
             # Keep ownership information: never launch a second scheduler while
             # the kernel still reports the previous one as active.
@@ -596,7 +625,7 @@ class ScxBackend:
             if self._external_active:
                 return _error("E_BUSY", "refusing to unload a scheduler owned by another process")
             if self._proc is not None and not self._stop_owned_locked(reason=reason):
-                return _error("E_BUSY", "sched_ext did not detach; scheduler remains owned")
+                return _error("E_BUSY", "kernel detach or child reap pending; scheduler remains owned")
             state, ops = self._kernel_state(), self._kernel_ops()
             if state != "disabled" or ops is not None:
                 self._event("unload_not_confirmed", reason=reason, state=state, ops=ops)
