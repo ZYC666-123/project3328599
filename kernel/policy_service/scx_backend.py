@@ -97,6 +97,7 @@ class ScxBackend:
         # LAVD can detach before all its userspace threads have exited.
         # Only standalone unload gets the longer default. Explicit operator
         # overrides and the shared apply/rollback deadline remain authoritative.
+        self._default_stop_budget = stop_timeout is None
         self.lavd_unload_timeout = 2.0 if stop_timeout is None else stop_timeout
         if stop_timeout is None:
             stop_timeout = 0.5
@@ -225,7 +226,7 @@ class ScxBackend:
             except OSError:
                 pass
 
-    def _terminate_process(self, proc, timeout: float | None = None) -> None:
+    def _terminate_process(self, proc, timeout: float | None = None, *, lavd_grace=False) -> None:
         """Stop a scheduler process within one shared time budget.
 
         Reserve part of the budget for SIGKILL and the caller's sysfs detach
@@ -249,7 +250,12 @@ class ScxBackend:
             return
 
         remaining = max(0.0, deadline - time.monotonic())
-        graceful_wait = remaining * 0.5
+        # LAVD v1.0.10 checks its shutdown flag around a 1s recv_timeout.
+        # Keep 400ms for escalation and detach, even if SIGTERM itself was slow.
+        graceful_wait = max(0.0, remaining - 0.4) if lavd_grace else remaining * 0.5
+        if lavd_grace:
+            self._event("term_wait", grace_s=graceful_wait, reserve_s=0.4)
+            graceful_wait = max(0.0, deadline - time.monotonic() - 0.4)
         if graceful_wait > 0:
             try:
                 proc.wait(timeout=graceful_wait)
@@ -328,7 +334,10 @@ class ScxBackend:
         deadline = started + budget
         self._event("stop_requested", reason=reason, exit_before=proc.poll(), budget_s=budget)
         self._state = "disabling"
-        self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()))
+        lavd_grace = (timeout is None and self._default_stop_budget
+                      and self._active_policy == "scx_lavd" and reason == "unload")
+        self._terminate_process(proc, timeout=max(0.0, deadline - time.monotonic()),
+                                lavd_grace=lavd_grace)
         self._finish_stop(proc, deadline)
         exit_code = proc.poll()
         detached = self._kernel_state() == "disabled"

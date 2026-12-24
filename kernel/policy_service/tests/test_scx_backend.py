@@ -122,7 +122,7 @@ class ScxBackendTests(unittest.TestCase):
         (self.bin_dir / "scx_lavd").touch(mode=0o755)
         self.backend.close()
         self.backend = self.make_backend(stop_timeout=None)
-        for _ in range(6):
+        for delay in (0.65, 1.01, 1.214, 1.265, 1.45, 1.59):
             self.assertTrue(self.backend.apply("scx_lavd")["ok"])
             proc = self.backend._proc
             clock = [0.0]
@@ -130,8 +130,8 @@ class ScxBackendTests(unittest.TestCase):
                 self.state_file.write_text("disabled")
                 self.ops_file.write_text("")
             def wait(timeout):
-                clock[0] += min(timeout, 0.65 - clock[0])
-                if clock[0] < 0.65:
+                clock[0] += min(timeout, delay - clock[0])
+                if clock[0] < delay:
                     raise subprocess.TimeoutExpired("scx_lavd", timeout)
                 proc.returncode = 0
                 return 0
@@ -160,8 +160,9 @@ class ScxBackendTests(unittest.TestCase):
             raise subprocess.TimeoutExpired("scx_lavd", timeout)
         with patch("scx_backend.time.monotonic", side_effect=lambda: clock[0]), \
                 patch.object(proc, "terminate", detach), patch.object(proc, "wait", wait), \
-                patch.object(proc, "kill"):
+                patch.object(proc, "kill", side_effect=lambda: self.assertAlmostEqual(clock[0], 1.6)) as kill:
             self.assertEqual(self.backend.unload()["error"]["code"], "E_BUSY")
+        kill.assert_called_once()
         self.assertAlmostEqual(clock[0], 2.0)
         self.assertIs(self.backend._proc, proc)
         self.assertEqual(self.backend.apply("scx_simple")["error"]["code"], "E_BUSY")
