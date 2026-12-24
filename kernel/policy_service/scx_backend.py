@@ -242,6 +242,12 @@ class ScxBackend:
         except ProcessLookupError:
             return
 
+        # Record the available budget even when SIGTERM completed synchronously.
+        # LAVD v1.0.10 checks its shutdown flag around a 1s recv_timeout.
+        # Keep 400ms for escalation and detach, even if SIGTERM itself was slow.
+        if lavd_grace:
+            grace = max(0.0, deadline - time.monotonic() - 0.4)
+            self._event("term_wait", grace_s=grace, reserve_s=0.4)
         # SIGTERM may finish the child while terminate() itself consumes the
         # remaining stop budget. Check before escalating: an already-exited
         # process must never receive SIGKILL merely because the 50 ms budget
@@ -250,12 +256,7 @@ class ScxBackend:
             return
 
         remaining = max(0.0, deadline - time.monotonic())
-        # LAVD v1.0.10 checks its shutdown flag around a 1s recv_timeout.
-        # Keep 400ms for escalation and detach, even if SIGTERM itself was slow.
         graceful_wait = max(0.0, remaining - 0.4) if lavd_grace else remaining * 0.5
-        if lavd_grace:
-            self._event("term_wait", grace_s=graceful_wait, reserve_s=0.4)
-            graceful_wait = max(0.0, deadline - time.monotonic() - 0.4)
         if graceful_wait > 0:
             try:
                 proc.wait(timeout=graceful_wait)

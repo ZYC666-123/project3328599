@@ -115,6 +115,26 @@ class ScxBackendTests(unittest.TestCase):
         self.assertIsNone(self.backend._proc)
         self.assertTrue(self.backend.unload()["ok"])
 
+    def test_lavd_synchronous_term_passes_real_log_verifier(self):
+        from verify_lavd_stop import verify
+        (self.bin_dir / "scx_lavd").touch(mode=0o755)
+        self.backend.close()
+        self.backend = self.make_backend(stop_timeout=None)
+        launch = self.backend._popen
+
+        def with_pid(*args, **kwargs):
+            proc = launch(*args, **kwargs)
+            proc.pid = 2093
+            return proc
+
+        self.backend._popen = with_pid
+        with self.assertLogs("ace.policy_service.scx", level="INFO") as logs:
+            self.assertTrue(self.backend.apply("scx_lavd")["ok"])
+            self.assertTrue(self.backend.unload()["ok"])
+        events = [json.loads(line.split("scx_event ", 1)[1])
+                  for line in logs.output if "scx_event " in line]
+        self.assertTrue(verify(events, os.getpid())["graceful"])
+
     def test_lavd_unload_waits_for_delayed_reap_six_times(self):
         # Model the R5 ordering: sysfs detaches first, waitpid succeeds
         # only after the old 500 ms deadline. No workload retries.
