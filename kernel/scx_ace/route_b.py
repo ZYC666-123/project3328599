@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE if (HERE/'run_latency.py').exists() else HERE.parents[1]/'eval/workloads'))
 from run_latency import parse_wrk2
 
-BASE = '373444bd545fa168203d62694440e03e9979e09b'
+BASE = 'f4d1a6c7a2fc3c14112e964a631f3d3dae0e1807'
 SLICES = (1000, 2000, 4000, 8000, 16000)
 ACE = Path.cwd()/'build/scx_ace'
 WRK = '/usr/local/bin/wrk2'
