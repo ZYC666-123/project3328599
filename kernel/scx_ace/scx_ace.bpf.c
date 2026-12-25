@@ -5,14 +5,24 @@ char LICENSE[] SEC("license") = "GPL";
 UEI_DEFINE(uei);
 
 /* Queue zero is shared and also handles CPUs outside the discovered topology. */
-const volatile u32 cpu_queue[1024];
+enum { ACE_CPU_SLOTS = 1024 };
+const volatile u32 cpu_queue[ACE_CPU_SLOTS];
 const volatile u32 nr_groups;
 const volatile u64 slice_ns = 4000000;
 const volatile u64 preempt_ns;
 
 static __always_inline u32 queue_for(s32 cpu)
 {
-    return (u32)cpu < 1024 ? cpu_queue[(u32)cpu] : 0;
+    u32 idx = (u32)cpu;
+
+    _Static_assert((ACE_CPU_SLOTS & (ACE_CPU_SLOTS - 1)) == 0, "power of two required");
+    if (idx >= ACE_CPU_SLOTS)
+        return 0;
+
+    /* Clang 17 may test a copy of idx. Keep an explicit bound on the
+     * register used for addressing, after rejecting invalid CPU IDs. */
+    barrier_var(idx);
+    return cpu_queue[idx & (ACE_CPU_SLOTS - 1)];
 }
 
 void BPF_STRUCT_OPS(ace_enqueue, struct task_struct *p, u64 flags)
