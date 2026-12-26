@@ -8,9 +8,9 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 IMG="${IMG:-ace-agent:dev}"
-CPUSET="${CPUSET:-0-15}"       # P cores: 8 physical cores x HT (see docs/methodology.md)
+CPUSET="${CPUSET:-none}"
 NAME="${NAME:-ace-dev}"
-PRIVILEGED="${PRIVILEGED:-1}"
+PRIVILEGED="${PRIVILEGED:-0}"
 BUILD_IF_MISSING="${BUILD_IF_MISSING:-0}"
 
 die() {
@@ -30,11 +30,12 @@ if ! "$DOCKER_BIN" image inspect "$IMG" >/dev/null 2>&1; then
     fi
 fi
 
-HOST_KERNEL="$(uname -r)"
-case "$HOST_KERNEL" in
-    6.12.*) ;;
-    *) echo "warning: L1 reference kernel is 6.12.x; host kernel is $HOST_KERNEL" >&2 ;;
-esac
+if [[ "$PRIVILEGED" == 1 ]]; then
+    case "$(uname -r)" in
+        6.12.*) ;;
+        *) echo "warning: L1 kernel integration reference is Linux 6.12.x" >&2 ;;
+    esac
+fi
 
 ARGS=("$@")
 if (( ${#ARGS[@]} == 0 )); then
@@ -48,24 +49,14 @@ fi
 # Short profile aliases are resolved inside the mounted repository.
 for ((i = 0; i < ${#ARGS[@]}; i++)); do
     case "${ARGS[$i]}" in
-        --profile)
-            if (( i + 1 < ${#ARGS[@]} )); then
-                profile="${ARGS[$((i + 1))]}"
-                case "$profile" in
-                    l1|l1.yaml) ARGS[$((i + 1))]="config/profiles/l1.yaml" ;;
-                    l3|l3.yaml) ARGS[$((i + 1))]="config/profiles/l3.yaml" ;;
-                    l2-degraded|l2-degraded.yaml) ARGS[$((i + 1))]="config/profiles/l2-degraded.yaml" ;;
-                esac
-            fi
-            ;;
-        --profile=*)
-            profile="${ARGS[$i]#--profile=}"
-            case "$profile" in
-                l1|l1.yaml) ARGS[$i]="--profile=config/profiles/l1.yaml" ;;
-                l3|l3.yaml) ARGS[$i]="--profile=config/profiles/l3.yaml" ;;
-                l2-degraded|l2-degraded.yaml) ARGS[$i]="--profile=config/profiles/l2-degraded.yaml" ;;
-            esac
-            ;;
+        --profile) (( i + 1 < ${#ARGS[@]} )) || die "missing profile"; ((i+=1)); prefix="" ;;
+        --profile=*) prefix="--profile=" ;;
+        *) continue ;;
+    esac
+    profile="${ARGS[$i]#--profile=}"
+    case "${profile%.yaml}" in
+        l1|l2|l2-degraded|l3|l3-d7)
+            ARGS[$i]="${prefix}config/profiles/${profile%.yaml}.yaml" ;;
     esac
 done
 
@@ -76,39 +67,30 @@ if [[ -t 0 && -t 1 ]]; then
 fi
 RUN_ARGS+=("${TTY_ARGS[@]}")
 
-if [[ "$PRIVILEGED" == "1" ]]; then
+if [[ "$PRIVILEGED" == 1 ]]; then
     RUN_ARGS+=(--privileged --cgroupns=host)
-else
-    echo "info: PRIVILEGED=0; sched_ext/eBPF kernel operations are unavailable" >&2
+    for path in /sys/fs/cgroup /sys/kernel/sched_ext /sys/kernel/btf; do
+        if [[ -d "$path" ]]; then
+            RUN_ARGS+=(-v "$path:$path:ro")
+        else
+            echo "warning: missing host path $path" >&2
+        fi
+    done
 fi
 
-if [[ "$PRIVILEGED" == "1" && -d /sys/fs/cgroup ]]; then
-    RUN_ARGS+=(-v /sys/fs/cgroup:/sys/fs/cgroup)
-fi
-if [[ "$PRIVILEGED" == "1" && -d /sys/kernel/sched_ext ]]; then
-    RUN_ARGS+=(-v /sys/kernel/sched_ext:/sys/kernel/sched_ext)
-else
-    echo "warning: host has no /sys/kernel/sched_ext; use the L1 MockBackend path" >&2
-fi
-if [[ "$PRIVILEGED" == "1" && -d /sys/kernel/btf ]]; then
-    RUN_ARGS+=(-v /sys/kernel/btf:/sys/kernel/btf:ro)
-else
-    echo "warning: host BTF directory unavailable; CO-RE eBPF loading will not work" >&2
-fi
-
-# Optional runtime mounts enable a containerized Agent to reach a host policy_service
-# and consume host observation JSONL without changing the image.
-if [[ -d /run/ace ]]; then
-    RUN_ARGS+=(-v /run/ace:/run/ace)
-fi
-if [[ -d /var/lib/ace ]]; then
-    RUN_ARGS+=(-v /var/lib/ace:/var/lib/ace)
+# A writable policy socket can change the host scheduler even without --privileged.
+if [[ "${HOST_ACE:-0}" == 1 ]]; then
+    [[ -S /run/ace/policy.sock && -d /var/lib/ace ]] || die "host policy socket or observer directory missing"
+    RUN_ARGS+=(-v /run/ace:/run/ace:ro -v /var/lib/ace:/var/lib/ace:ro)
 fi
 
 if [[ -n "$CPUSET" && "$CPUSET" != "none" ]]; then
     RUN_ARGS+=(--cpuset-cpus="$CPUSET")
 fi
 
+if [[ "$PRIVILEGED" != 1 && "${HOST_ACE:-0}" != 1 ]]; then
+    RUN_ARGS+=(--user "$(id -u):$(id -g)" --network none)
+fi
 RUN_ARGS+=(
     -e PYTHONPATH=/ace
     -v "$REPO_ROOT:/ace"

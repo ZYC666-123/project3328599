@@ -4,7 +4,7 @@
 
 HTTP 请求在意尾延迟，编译任务在意完成时间，Redis 与计算任务并行运行时又要兼顾吞吐和响应。ACE 从内核事件中识别负载变化，按规则选择调度策略，回读内核状态，并在异常时退回默认调度。
 
-[系统架构](#arch) · [裸机对照](#results) · [故障复盘](#failure) · [快速运行](#run) · [逐样本数据](docs/experiments/formal-f6e5b53/samples.csv)
+[Docker 快速复现](#docker-l1) · [系统架构](#arch) · [裸机对照](#results) · [故障复盘](#failure) · [快速运行](#run) · [逐样本数据](docs/experiments/formal-f6e5b53/samples.csv)
 
 ![图 1　系统总体架构](docs/figures/ace/fig-01.svg)
 
@@ -17,6 +17,26 @@ HTTP 请求在意尾延迟，编译任务在意完成时间，Redis 与计算任
 | 策略是否真的切换？ | 真实后端 8/8 契约测试通过，两套 Agent 配置各覆盖 70 窗 | [切换与恢复](#switch) |
 | 能否改变内核行为？ | 自研 scx_ace 通过 B4 验收，独立验证 cgroup 限额和网络 DSCP 标记 | [扩展验证](#more) |
 | 对业务有多大影响？ | 45 份正式样本未显示整体优势。另做 30 对 HTTP 对照，22 对 p50 降低，8 对 p99 降低 | [性能实验](#results) |
+
+<a id="docker-l1"></a>
+
+## 评委快速复现
+
+**Docker 是 A、B 两侧的开发与联调环境。** C 侧在 openEuler 裸机采集正式性能数据。若只想复算性能，请直接查看[逐样本数据](docs/experiments/formal-f6e5b53/samples.csv)与[汇总及告警](docs/experiments/formal-f6e5b53/comparison.md)。
+
+在仓库根目录使用 Bash 和运行 Linux 容器的 Docker。首次构建需联网拉取 openEuler SP3 镜像和 RPM，无需宿主 Python、16 核、特权模式或 sched_ext。
+
+```bash
+bash docker/check-l1.sh
+```
+
+预期最后输出 `ACE L1 mock PASS`。脚本构建镜像，再以非特权用户断网运行 30 个模拟窗口，检查至少一次模拟策略应用、零失败、未降级和决策日志。构建后每轮约 5 秒。它不会加载真实调度器。已有镜像可用 `bash docker/check-l1.sh --offline`。详见[镜像离线转移、依赖与故障排查](docker/README-D4.md)。
+
+| 复现目标 | 使用环境 | 成功依据 |
+| --- | --- | --- |
+| Agent 决策链 | L1 Docker 或[本地 Python](#run) | 模拟输出和日志校验 |
+| 实际切换与性能 | L2-bare，openEuler SP3 + 6.12.119 | 进程、内核状态、业务数据与恢复记录 |
+| 原生内核兼容 | SP3 原生 6.6 | 默认调度附录与虚拟机降级分开验证 |
 
 ## 目录
 
@@ -356,7 +376,7 @@ B4 的首次加载失败发生在 ace_dispatch。源码已有 CPU 范围判断�
 
 ### 8.1 无需加载内核调度器的演示
 
-在仓库根目录使用 Python 3.11 和 PyYAML。先确认 [L1 配置](config/profiles/l1.yaml) 的 backend.kind 为 mock。以下命令展示工具注册与模拟决策流程，无需加载真实调度器。
+本地已有 Python 3.11+ 和 PyYAML 6.0+ 时，可跳过 Docker。在仓库根目录执行以下操作。先确认 [L1 配置](config/profiles/l1.yaml) 的 backend.kind 为 mock。以下命令展示工具注册与模拟决策流程，无需加载真实调度器。
 
 ~~~bash
 python3 -m agent.cli tools list

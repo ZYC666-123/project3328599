@@ -124,6 +124,7 @@ sched_ext = Path("/sys/kernel/sched_ext").exists()
 btf = Path("/sys/kernel/btf/vmlinux").exists()
 cgroup_v2 = Path("/sys/fs/cgroup/cgroup.controllers").exists()
 cpu_count = os.cpu_count() or 0
+allowed = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
 scx_loader = command("scx_loader", "--version")
 scx_simple = shutil.which("scx_simple")
 
@@ -172,8 +173,8 @@ add_check(
 )
 add_check(
     "cpu_count",
-    cpu_count >= 16,
-    f"{cpu_count} logical CPUs; project P-core cpuset hint is 0-15",
+    allowed is not None and set(range(16)).issubset(allowed),
+    f"reference CPUs 0-15 must be available to this process; allowed={allowed}",
     strict_only=True,
 )
 
@@ -192,6 +193,7 @@ data = {
     "machine": platform.machine(),
     "cpu_model": cpu_model(),
     "cpu_count": cpu_count,
+    "allowed_cpus": allowed,
     "sched_ext_present": sched_ext,
     "sched_ext_state": read_text("/sys/kernel/sched_ext/state"),
     "btf_present": btf,
@@ -206,7 +208,7 @@ data = {
     "scx_loader": scx_loader,
     "scx_simple": scx_simple,
     "git_sha": git_sha,
-    "cpuset_hint": "0-15 (P cores)",
+    "cpuset_hint": "0-15 (reference machine only)",
     "checks": checks,
 }
 

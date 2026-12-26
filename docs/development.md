@@ -4,6 +4,8 @@
 
 命令均在仓库根目录执行。以下为开发与联调流程，实验结果以首页所列的分批记录为准。
 
+A/B 侧 Docker 开发联调从[容器指南](../docker/README-D4.md)开始。默认镜像只运行 Agent，编译工具可选。容器不产生正式性能证据。
+
 ## 实验环境矩阵
 
 | 层级 | 环境 | 能验证什么 | 数据用途 |
@@ -65,8 +67,8 @@ python3 -m agent.cli skill run apply_cgroup_weight --profile config/profiles/l1.
   --input path=ace.slice --input cpu_weight=200   # 需先启用 resource_control
 
 # Docker（openEuler 24.03 用户态，共享宿主 6.12.119 内核）
-docker build -f docker/Dockerfile -t ace-agent:dev .
-docker/run-dev.sh run --profile /ace/config/profiles/l1.yaml --steps 30 --interval 0.1
+bash docker/check-l1.sh
+bash docker/run-dev.sh run --profile /ace/config/profiles/l1.yaml --steps 30 --interval 0.1
 
 # 评测骨架（仅验证流程与数据格式，measured=false，不可作为性能结论）
 bash eval/run_all.sh --profile l1 --baseline a --reps 1
