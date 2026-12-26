@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+# L2-DEMO — 演示专用（formal=false，独立于正式 l2.yaml，不回填正式结论）。
+# 用途：录制「负载识别 → 策略切换 → 验效 → 自动回滚」完整链路。
+#
+# 与正式 l2.yaml 的差异及依据（基于 formal 45 归档 observations 实测）：
+# 1. policy_map 映射真实候选（非 default），让 Agent 识别到负载后真的切换。
+#    mixed→scx_rusty 是关键：formal 45 在旧全机 util 口径下，压 P 核的负载
+#    （util≈0.5、runq_p99_us≈2300us）稳定落入 MIXED；切 rusty 后 runq_p99_us
+#    从 ~2300 飙到 ~15000-20000us（约 8 倍真实劣化），verification 必判回归并回滚。
+# 2. workload_scope 关闭，用全机 util 口径分类：避免演示依赖 cgroup scope、
+#    简化上机（无需建 ace-workload.scope）；阈值与 formal 45 实测口径一致。
+# 3. verification 开启：warmup 1 + sample 3 窗，max_regression_pct=15 即可可靠
+#    触发回滚（真实劣化为 8 倍量级，远超 15% 阈值，无需调低伪造）。
+mode: l2-demo
+cpuset: "0-15"
+governor: performance
+
+backend:
+  kind: unix
+  address: unix:///run/ace/policy.sock
+  timeout_s: 5.0
+
+observer:
+  kind: jsonl
+  path: /var/lib/ace/observations.jsonl
+
+loop:
+  interval_ms: 1000
+
+router:
+  min_dwell_ms: 2500
+  confirm_windows: 2
+  throughput_min_running: 3.0
+  latency_max_util: 0.80
+  workload_scope:
+    enabled: false
+  hysteresis:
+    latency_enter_us: 2500
+    latency_exit_us: 1500
+    throughput_enter_util: 0.85
+    throughput_exit_util: 0.75
+    idle_enter_util: 0.10
+    idle_exit_util: 0.20
+  policy_map:
+    latency: scx_rusty
+    throughput: scx_rusty
+    mixed: scx_rusty
+    idle: scx_simple
+  # 学习候选同样落在 D7 allowlist（scx_simple / scx_rusty）内。
+  learning:
+    enabled: false
+    exploration: 0.5
+    reward_mode: binary
+    state_path: results/router-learning-l2-demo.json
+    candidates:
+      latency: [scx_rusty, scx_simple]
+      throughput: [scx_rusty, scx_simple]
+      mixed: [scx_rusty, scx_simple]
+      idle: [scx_simple, scx_rusty]
+
+# 切换后劣化保护；演示开启以展示真实自动回滚。
+verification:
+  enabled: true
+  warmup_windows: 1
+  sample_windows: 3
+  max_regression_pct: 15
+
+# 显式 cgroup 动作；演示关闭，与正式口径一致（默认不写）。
+resource_control:
+  enabled: false
+  root: /sys/fs/cgroup
+  allowed_paths:
+    - ace.slice
+
+paths:
+  decisions: results/decisions-l2-demo.jsonl
