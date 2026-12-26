@@ -1,0 +1,433 @@
+{
+  "go": {
+    "batch": {
+      "action": "go",
+      "formal": false,
+      "revision": "294f052e4352b32aed56ac10599ede17885c7d2d",
+      "kernel": "6.12.119",
+      "id": "d7-67ehriao"
+    },
+    "sha256": "5b15c22a50dceb6b8ac142a560be5939ff2efccf5cbd64262256f6a86212b720",
+    "result": {
+      "ok": true,
+      "errors": [],
+      "warnings": [
+        "['2 backlog records skipped']",
+        "['2 backlog records skipped']"
+      ],
+      "formal": false,
+      "action": "go"
+    },
+    "snapshot_equal": true,
+    "remaining": [],
+    "B1": {
+      "formal": false,
+      "status": "PASS",
+      "fallback": "controlled child exit"
+    },
+    "real_contract": [
+      "Ran 8 tests in 2.504s",
+      "",
+      "OK"
+    ],
+    "probe": {
+      "formal": false,
+      "active_windows": 5
+    },
+    "status": [
+      {
+        "label": "probe-before-apply",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "initial",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "b1-simple",
+        "state": "enabled",
+        "ops": "scx_simple",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "simple"
+      },
+      {
+        "label": "b1-rusty",
+        "state": "enabled",
+        "ops": "scx_rusty",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "rusty"
+      },
+      {
+        "label": "b1-unload",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "contract-unload",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "before-exit",
+        "state": "enabled",
+        "ops": "scx_simple",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "simple"
+      },
+      {
+        "label": "child-exit",
+        "state": "disabled",
+        "ops": null,
+        "fallback": true,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "unload-preserves-fallback",
+        "state": "disabled",
+        "ops": null,
+        "fallback": true,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "reapply-clears-fallback",
+        "state": "enabled",
+        "ops": "scx_rusty",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "rusty"
+      },
+      {
+        "label": "recovered",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l3-d7 before",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l3-d7 decision 0",
+        "state": "enabled",
+        "ops": "scx_simple",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "simple"
+      },
+      {
+        "label": "l3-d7 end",
+        "state": "enabled",
+        "ops": "scx_simple",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "simple"
+      },
+      {
+        "label": "l3-d7 unload",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l2 before",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l2-seed-only",
+        "state": "enabled",
+        "ops": "scx_simple",
+        "fallback": false,
+        "kernel": "enabled",
+        "raw_ops": "simple"
+      },
+      {
+        "label": "l2 decision 0",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l2 decision 1",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l2 end",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "l2 unload",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      },
+      {
+        "label": "cleanup",
+        "state": "disabled",
+        "ops": null,
+        "fallback": false,
+        "kernel": "disabled",
+        "raw_ops": ""
+      }
+    ],
+    "apply_responses": [
+      {
+        "ok": true,
+        "ops": "scx_simple",
+        "switch_ms": 101,
+        "state": "enabled"
+      },
+      {
+        "ok": true,
+        "ops": "scx_rusty",
+        "switch_ms": 264,
+        "state": "enabled"
+      },
+      {
+        "ok": true,
+        "ops": "scx_simple",
+        "switch_ms": 101,
+        "state": "enabled"
+      },
+      {
+        "ok": true,
+        "ops": "scx_rusty",
+        "switch_ms": 201,
+        "state": "enabled"
+      },
+      {
+        "ok": true,
+        "ops": "scx_simple",
+        "switch_ms": 101,
+        "state": "enabled"
+      }
+    ],
+    "validate_rc": {
+      "probe/validate": 0,
+      "l3-d7/validate": 0,
+      "l2/validate": 0,
+      "l2/scope-validate": 0
+    },
+    "l2": {
+      "summary": {
+        "schema_version": "0.2",
+        "backend": "unix",
+        "observer": "jsonl",
+        "started_ts": 1798262661740,
+        "finished_ts": 1798262731952,
+        "duration_ms": 70212,
+        "windows": 70,
+        "decisions": 2,
+        "applied": 1,
+        "failed": 0,
+        "rollbacks": 0,
+        "noops": 1,
+        "learning_updates": 0,
+        "degraded": false,
+        "data_quality": {
+          "verdict": "warn",
+          "reportable": true,
+          "reasons": [
+            "2 backlog records skipped"
+          ],
+          "requested_windows": 70,
+          "attempted_windows": 70,
+          "observed_windows": 70,
+          "usable_windows": 70,
+          "coverage_ratio": 1.0,
+          "usable_ratio": 1.0,
+          "empty_windows": 0,
+          "scope_missing_windows": 0,
+          "observation_errors": 0,
+          "status_errors": 0,
+          "switching_windows": 0,
+          "degraded_windows": 0,
+          "first_ts": 1798262661362,
+          "last_ts": 1798262730378,
+          "observation_span_ms": 69016,
+          "timestamp_coverage_ratio": 1.0,
+          "ts_regressions": 0,
+          "duplicate_ts": 0,
+          "ts_gaps": 0,
+          "max_gap_ms": 0,
+          "source": {
+            "kind": "jsonl",
+            "missing_polls": 0,
+            "read_errors": 0,
+            "rotations": 0,
+            "truncations": 0,
+            "backlog_reads_limited": 0,
+            "oversized_partials_dropped": 0,
+            "invalid_records": 0,
+            "skipped_records": 2
+          }
+        }
+      },
+      "decisions": [
+        {
+          "trigger": "router",
+          "policy_from": "scx_simple",
+          "policy_to": "default",
+          "apply": {
+            "ok": true,
+            "noop": false,
+            "switch_ms": 0,
+            "error": null
+          }
+        },
+        {
+          "trigger": "router",
+          "policy_from": "default",
+          "policy_to": "default",
+          "apply": {
+            "ok": true,
+            "noop": true,
+            "switch_ms": 0,
+            "error": null
+          }
+        }
+      ],
+      "log": [
+        "[ace] switch mixed -> mixed: scx_simple -> default (0 ms, conf 0.5)",
+        "[ace] post-switch verification passed for default",
+        "[ace] class mixed -> idle: default already active, no switch",
+        "[ace] windows=70 decisions=2 applied=1 failed=0 rollbacks=0 noops=1 learning_updates=0 degraded=False"
+      ]
+    },
+    "l3-d7": {
+      "summary": {
+        "schema_version": "0.2",
+        "backend": "unix",
+        "observer": "jsonl",
+        "started_ts": 1798262587607,
+        "finished_ts": 1798262657914,
+        "duration_ms": 70306,
+        "windows": 70,
+        "decisions": 1,
+        "applied": 1,
+        "failed": 0,
+        "rollbacks": 0,
+        "noops": 0,
+        "learning_updates": 0,
+        "degraded": false,
+        "data_quality": {
+          "verdict": "warn",
+          "reportable": true,
+          "reasons": [
+            "2 backlog records skipped"
+          ],
+          "requested_windows": 70,
+          "attempted_windows": 70,
+          "observed_windows": 70,
+          "usable_windows": 70,
+          "coverage_ratio": 1.0,
+          "usable_ratio": 1.0,
+          "empty_windows": 0,
+          "scope_missing_windows": 0,
+          "observation_errors": 0,
+          "status_errors": 0,
+          "switching_windows": 0,
+          "degraded_windows": 0,
+          "first_ts": 1798262587343,
+          "last_ts": 1798262656372,
+          "observation_span_ms": 69029,
+          "timestamp_coverage_ratio": 1.0,
+          "ts_regressions": 0,
+          "duplicate_ts": 0,
+          "ts_gaps": 0,
+          "max_gap_ms": 0,
+          "source": {
+            "kind": "jsonl",
+            "missing_polls": 0,
+            "read_errors": 0,
+            "rotations": 0,
+            "truncations": 0,
+            "backlog_reads_limited": 0,
+            "oversized_partials_dropped": 0,
+            "invalid_records": 0,
+            "skipped_records": 2
+          }
+        }
+      },
+      "decisions": [
+        {
+          "trigger": "router",
+          "policy_from": "default",
+          "policy_to": "scx_simple",
+          "apply": {
+            "ok": true,
+            "noop": false,
+            "switch_ms": 101,
+            "error": null
+          }
+        }
+      ],
+      "log": [
+        "[ace] switch mixed -> idle: default -> scx_simple (101 ms, conf 0.972)",
+        "[ace] windows=70 decisions=1 applied=1 failed=0 rollbacks=0 noops=0 learning_updates=0 degraded=False"
+      ]
+    },
+    "scope_validate": "[ace] observations: records=73 errors=0 cgroups_present=73 cgroups_matched=73"
+  },
+  "check": {
+    "batch": {
+      "action": "check",
+      "formal": false,
+      "revision": "294f052e4352b32aed56ac10599ede17885c7d2d",
+      "kernel": "6.12.119",
+      "id": "d7-_bmt9tw3"
+    },
+    "sha256": "20664d4c8e86589cb6619ace5d1fc4a7e43386487c0bc3acd732c299575dea3a",
+    "result": {
+      "ok": true,
+      "errors": [],
+      "warnings": [],
+      "formal": false,
+      "action": "check"
+    },
+    "snapshot_equal": true,
+    "remaining": []
+  }
+}
