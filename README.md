@@ -2,6 +2,8 @@
 
 **2026 年全国大学生计算机系统能力大赛操作系统设计赛 · 中西部与华南区域赛 · OS 功能挑战**
 
+> **[观看 ACE 完整演示视频（百度网盘）](https://pan.baidu.com/s/1dQc0isOxzWaPIGvb8Mouzg?pwd=krx3)** · 提取码 `krx3` · 时长 10 分 10 秒 · 约 1.43 GB
+
 HTTP 请求在意尾延迟，编译任务在意完成时间，Redis 与计算任务并行运行时又要兼顾吞吐和响应。ACE 从内核事件中识别负载变化，按规则选择调度策略，回读内核状态，并在异常时退回默认调度。
 
 [Docker 快速复现](#docker-l1) · [系统架构](#arch) · [裸机对照](#results) · [故障复盘](#failure) · [快速运行](#run) · [逐样本数据](docs/experiments/formal-f6e5b53/samples.csv)
