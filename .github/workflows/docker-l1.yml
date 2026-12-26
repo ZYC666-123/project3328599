@@ -1,0 +1,26 @@
+name: Docker L1
+on:
+  push:
+    paths: ['agent/**', 'config/**', 'docker/**', '.dockerignore', '.github/workflows/docker-l1.yml']
+  pull_request:
+    paths: ['agent/**', 'config/**', 'docker/**', '.dockerignore', '.github/workflows/docker-l1.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for f in docker/*.sh; do bash -n "$f"; done
+          bash docker/check-l1.sh
+          bash docker/check-l1.sh --offline
+          bash docker/run-dev.sh agentctl run --profile=l1 --steps 30 --interval 0.1 --log results/d4-ci.jsonl --quiet
+          bash docker/run-dev.sh validate decisions results/d4-ci.jsonl
+  compiler-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg WITH_BPF=1 -f docker/Dockerfile -t ace-agent:bpf .

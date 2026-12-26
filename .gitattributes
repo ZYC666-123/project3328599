@@ -1,0 +1,3 @@
+docker/*.sh text eol=lf
+docker/Dockerfile text eol=lf
+docker/*.py text eol=lf

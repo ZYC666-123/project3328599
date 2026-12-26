@@ -1,6 +1,11 @@
-.git
-__pycache__
-*.pyc
-.venv
-results
-env-fingerprint.json
+# Only package runtime sources and the isolated L1 check.
+**
+!agent/
+!agent/**
+!config/
+!config/**
+!docker/
+!docker/smoke.py
+**/__pycache__/
+**/*.pyc
+**/.env
