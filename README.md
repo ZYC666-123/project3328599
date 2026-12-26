@@ -1,126 +1,388 @@
-# ACE — 面向 openEuler 的自适应资源管控
+# ACE — 面向 openEuler 的自适应资源管控 Agent
 
-2026 年操作系统设计赛（中西部与华南区域赛）参赛项目。基于 sched_ext 构建事件驱动的调度 Agent：
-eBPF 观测 → 负载分类与路由 → 热切换专家调度器 → 验效与回滚。官方要求代码在
-openEuler 24.03-LTS-SP3 上可编译、运行、测试；项目统一使用自编 6.12.119 + scx v1.0.10
-启用 sched_ext，并保留 openEuler 默认 6.6 内核的降级模式作为兼容路径。
+**2026 年全国大学生计算机系统能力大赛操作系统设计赛 · 中西部与华南区域赛 · OS 功能挑战**
 
-> 提交截止 2026-12-27；官方提交需落到赛题指定托管平台，本仓库为主开发仓。
+HTTP 请求在意尾延迟，编译任务在意完成时间，Redis 与计算任务并行运行时又要兼顾吞吐和响应。ACE 从内核事件中识别负载变化，按规则选择调度策略，回读内核状态，并在异常时退回默认调度。
 
-## 实验环境矩阵
+[系统架构](#arch) · [裸机对照](#results) · [故障复盘](#failure) · [快速运行](#run) · [逐样本数据](docs/experiments/formal-f6e5b53/samples.csv)
 
-| 层级 | 环境 | 能验证什么 | 数据用途 |
-| --- | --- | --- | --- |
-| L1 | Docker（宿主 Ubuntu 26.04 + 6.12.119，openEuler 24.03 用户态） | 功能闭环、热切换、契约测试、异常路径、openEuler 编译链兼容 | 仅趋势参考，不作主证据 |
-| **L2-bare** | **openEuler 24.03-SP3 + 6.12.119 裸机（C 的数据机）** | **官方发行版上的 sched_ext 闭环、真实热切换、三基线与自适应主数据** | **主数据唯一来源** |
-| L2-vm | openEuler 24.03-SP3 + 6.12.119 OVA（C 的虚机） | 联调预演、三类 workload 冒烟 | 趋势参考，不作主数据 |
-| L2-stock | openEuler 24.03-SP3 原生 6.6（C 或 A） | 官方默认内核兼容、降级模式 | 兼容性证据，无 scx 性能数据 |
-| L3 | 裸机 Ubuntu 26.04 + 6.12.119（B 开发机） | 跨发行版单 workload smoke | 附录，不作主结论 |
+![图 1　系统总体架构](docs/figures/ace/fig-01.svg)
 
-**主数据口径**：`L2-bare` 是唯一主数据；L2-vm、L2-stock、L3 仅作预演、兼容性对照或附录，
-不得替代 L2-bare 主数据。目标基线为全链路 `6.12.119` + `scx v1.0.10`；官方环境为
-openEuler 24.03-LTS-SP3，6.6 仅作为兼容与降级路径。P 核 cpuset 按数据机现场拓扑确认
-（B 机为 `0–15`，不得复制到其他机器），governor=performance、turbo=off、cgroup v2，
-详见 `docs/methodology.md`。
+**图 1　系统总体架构**
+实线表示数据或控制流，虚线箭头表示状态回读或异常回退。水平虚线区分用户态与内核态。
 
-## 系统架构
+| 评审问题 | 可核查结果 | 阅读入口 |
+| --- | --- | --- |
+| 能否感知局部压力？ | Observer v0.8 连续 5 窗匹配业务组，L2 联调另有 73/73 条活跃记录 | [观测与归属](#arch) |
+| 策略是否真的切换？ | 真实后端 8/8 契约测试通过，两套 Agent 配置各覆盖 70 窗 | [切换与恢复](#switch) |
+| 能否改变内核行为？ | 自研 scx_ace 通过 B4 验收，独立验证 cgroup 限额和网络 DSCP 标记 | [扩展验证](#more) |
+| 对业务有多大影响？ | 45 份正式样本未显示整体优势。另做 30 对 HTTP 对照，22 对 p50 降低，8 对 p99 降低 | [性能实验](#results) |
 
-项目采用“观测—决策—执行—验效”的事件驱动闭环，Agent、策略服务、内核调度器与评测 harness 在同一仓库内协同：
+## 目录
 
+[1 项目目标与贡献](#goals)　·　[2 内核事件与负载特征](#arch)　·　[3 决策路径](#decision)　·　[4 策略切换与恢复](#switch)
+[5 正式性能实验](#results)　·　[6 Redis 故障复盘](#failure)　·　[7 裸机验收与时间片扫描](#more)
+[8 快速运行与复现](#run)　·　[9 团队分工与技术来源](#team)
+
+<a id="goals"></a>
+
+## 1 项目目标与贡献
+
+ACE 将高频调度与低频控制分开。内核负责每次任务分发，用户态 Agent 按观测窗口决定何时切换，策略服务持有调度器进程。团队围绕三个工程问题设计了可以单独验证的机制。
+
+| 难点 | 设计 | 如何检验 |
+| --- | --- | --- |
+| 整机平均值掩盖局部竞争 | 同时记录整机利用率、业务组用量、有效 CPU 范围与排队样本数 | 对照业务归属、窗口完整性和每核热点 |
+| 加载成功后仍可能异常退出 | 联合检查进程、内核状态与注册名，保留异常回退标志 | 分别验证正常卸载、异常退出与再次加载 |
+| 分类正确不代表业务变快 | 把观测、决策、实际生效策略和客户端指标分开记录 | 先验证控制流程，再做固定专家与默认调度对照 |
+
+<a id="arch"></a>
+
+## 2 从内核事件到负载特征
+
+### 2.1 为什么只看 CPU 利用率不够
+
+假设系统有 32 个逻辑 CPU，编译任务只允许使用其中 16 个。即使这些 CPU 全部繁忙，任务对整机利用率的贡献也只有约 50%。若直接把整机利用率当成这组 CPU 的利用率，就可能把并行度已高的工作负载排除在高利用率类别之外。因此 ACE 同时关注运行队列、唤醒到执行的时间以及任务允许使用的 CPU 集合。
+
+### 2.2 系统架构与调度闭环
+
+Agent 每秒读取一个窗口，结合前一策略和驻留时间决定是否切换。有变更时，Agent 通过 Unix 域套接字请求策略服务执行，再读取已注册的内核策略。
+
+**策略是否生效与业务是否改善需要分别判断。** 例如，内核回读 rusty 可以确认当前策略，但不能证明 Redis 吞吐提高。只有结合切换后的观测窗口和业务指标，才能评估收益。若目标注册失败，服务尝试恢复上一策略。若内核因任务饥饿触发保护，Agent 则暂停切换并记录降级原因。
+
+### 2.3 从唤醒到运行的时间测量
+
+观测器在任务被唤醒时保存单调时钟时间，在任务首次切入 CPU 时计算差值。用户态按秒聚合得到运行队列等待时间的 p99。这个 p99 描述任务等待执行的时间。HTTP p99 来自客户端，覆盖一次请求经历的更多环节。两条曲线可以对齐分析，不能相互替代。
+
+![图 2　任务唤醒与首次运行的时间差](docs/figures/ace/fig-02.svg)
+
+**图 2　任务唤醒与首次运行的时间差**
+按同一任务关联两个内核事件。下方分位数按窗口统计，等待区间仅为示意。
+
+实现采用 libbpf CO-RE 与 BTF。唤醒和上下文切换用每 CPU 计数器统计，用户态补充 /proc/stat 指标。复核时先看采样窗口是否完整，再判断异常是否持续，避免把缺少观测解释为负载下降。
+
+### 2.4 观测范围和数据质量
+
+[Observer](kernel/observer/) 保留整机指标。[业务范围处理](agent/scope.py) 使用目标 cgroup 在窗口内的 CPU 用量，按实际可用 CPU 数归一化。若 16 个逻辑 CPU 在 1 秒内合计运行 8 CPU 秒，局部利用率为 50%。假设其余 CPU 空闲，这部分负载对 32 个逻辑 CPU 的整机贡献只有 25%。
+
+~~~text
+workload_util = usage_us / (window_ms × 1000 × effective_cpus)
+~~~
+
+归属缺失或窗口无效时跳过相关判断。PSI 不可用与压力为零含义不同。排队样本较少时，p99 可能接近最大值，需要同时看 runq_samples 和相邻窗口。字段定义见[接口契约](docs/interface.md)。
+
+<a id="decision"></a>
+
+## 3 决策路径与设计取舍
+
+负载分类可能在阈值附近反复变化。ACE 用滞回降低边界抖动，用最小驻留时间约束连续切换。项目说明中的最小驻留为 2.5 秒，具体参数以各批次冻结配置为准。候选策略还要通过后端可用策略列表检查。可选学习模块默认关闭，在线决策无需调用大语言模型。
+
+![图 3　规则路由如何选择候选策略](docs/figures/ace/fig-03.svg)
+
+**图 3　规则路由如何选择候选策略**
+从上到下匹配，命中即停止。u 为利用率，r 为可运行任务数，q 为运行队列等待时间 p99。图示为早期版本 9b9cf5f 的进入阈值，退出阈值见正文。
+
+### 3.1 为什么相同输入可能得到不同分类
+
+场景一，利用率为 15%。若当前处于空闲类，退出阈值为 20%，此时仍为空闲。若从其他类别进入，利用率必须低于 10% 才能判为空闲。吞吐型的进入与维持阈值分别为 85% 和 75%，延迟型的等待时间阈值分别为 2,500 和 1,500 微秒。其余约束仍按图 3 判断。这样可以减少指标在边界附近小幅波动引起的反复切换。
+
+### 3.2 用一条真实记录回放选择
+
+V6 闭环编译的一次请求记录了整机利用率 50%、可运行任务数 17.9、队列等待 p99 为 13,998 微秒。利用率未达到吞吐型门槛，排队时间超过延迟型门槛，分类结果因此为 latency。当时的 L2 配置把这个类别映射到 Rusty，当次请求耗时 470 ms。这条记录解释了为何编译负载会被识别为延迟型。若只修改类别标签，却保留三个非空闲类别的同一策略映射，最终执行动作仍可能相同。
+
+**如何复核一次选择。** 在同一轮的决策记录中取目标策略、时间和触发原因，向前查最近的观测窗口，检查前一策略已驻留多久。向后查服务响应和内核实际策略。若业务指标变化发生在请求之前，便不能据此认定切换引发了变化。
+
+### 3.3 从分类到实际动作
+
+正式矩阵使用 f6e5b53 的规则映射。后续 294f052 的 [L2 配置](config/profiles/l2.yaml) 将四类都映射到 default。为直接验证切换，团队先加载 Simple，再让 Agent 切回默认。下一次分类变化时目标仍为默认，Agent 跳过了重复请求。比较日志时应同时检查版本、分类标签和最终动作。
+
+[Tool](agent/tools.py) 定义可调用的操作和输入约束，[Skill](config/skills/) 组织操作步骤。新增资源控制能力可以复用同一套调用与记录流程。学习模块与验效开关独立，具体启用情况由实验配置决定。
+
+<a id="switch"></a>
+
+## 4 内核策略的切换与恢复
+
+### 4.1 如何判断切换真正完成
+
+以 Simple 切换至 Rusty 为例。服务先确认原进程归自己管理，保存旧策略及其参数，再停止旧进程。目标进程启动后，服务同时检查进程是否存活、内核 state 是否为 enabled，以及 root/ops 是否与目标名称匹配。三项共同防止把子进程启动误判为内核注册成功。
+
+![图 4　从 Simple 切换至 Rusty 的成功路径](docs/figures/ace/fig-04.svg)
+
+**图 4　从 Simple 切换至 Rusty 的成功路径**
+策略服务持有调度器子进程。单次 apply 的 3 秒预算包含旧进程停止与新策略注册，图中间距不代表耗时。
+
+| 分支 | 服务行为 | 验收时应保存 |
+|---|---|---|
+| 目标注册成功 | 记录 registered 和启动耗时 | 请求、目标 PID、state、ops |
+| 目标加载失败 | 在剩余预算内尝试恢复旧策略和参数 | load_failed、rollback_result、恢复后的 ops |
+| 时间预算耗尽 | 返回 E_BUSY，核对最终内核状态 | 请求耗时、返回码、最终 state |
+| 外部进程持有策略 | 拒绝接管，保留外部进程 | 外部策略名、拒绝响应 |
+| 已运行策略异常消失 | 记录 fallback_observed | 进程退出码、同期内核日志 |
+
+单次 apply 的阻塞预算为 3 秒。停止旧策略与注册新策略之间可能短暂回到默认调度，报告中应保留这段时间。用户态监控的默认轮询周期为 0.5 秒，轮询会漏掉更短的瞬态。只有内核日志明确指向 watchdog，才将退出归为内核超时。
+
+![图 5　切换失败后的恢复与降级](docs/figures/ace/fig-05.svg)
+
+**图 5　切换失败后的恢复与降级**
+加载失败由服务处理。内核因饥饿停用调度器属于独立的保护路径，需结合同期内核日志判定。
+
+### 4.2 自研 scx_ace 如何控制任务分发
+
+默认模式使用共享 FIFO 分发队列。slice_us 控制单次时间片，默认 4,000 微秒，可配置范围为 500 至 50,000 微秒。缩短时间片可以让等待任务更早获得调度机会，同时也可能提高切换频率。评估时应把尾延迟与上下文切换次数放在同一张表里。
+
+preempt_us 默认关闭。启用后，调度 tick 检查当前任务已运行的时间和队列中是否还有任务等待，因此实际响应精度受 tick 周期影响。affinity=llc 按末级缓存分组，先从本地队列取任务，再允许跨组取任务。验证缓存局部性收益时，只改变队列组织方式，固定时间片、负载和允许 CPU 集合。
+
+![图 6　scx_ace 的入队、分发与时间片控制](docs/figures/ace/fig-06.svg)
+
+**图 6　scx_ace 的入队、分发与时间片控制**
+DSQ 是 sched_ext 的任务分发队列。共享模式下所有 CPU 对应队列 0。LLC 模式优先从本组取任务，取不到时再遍历其他队列。
+
+**实现细节。** `ace_enqueue` 根据任务所在 CPU 查找目标队列，`ace_dispatch` 先尝试从当前 CPU 对应的队列取任务。若没有成功，遍历其他队列，取到一个任务后就返回。下面摘取内核实现中的关键分支，说明本地优先和跨队列取任务的先后关系。
+
+```c
+if (scx_bpf_dsq_move_to_local(home))
+    return;
+for (u32 q = 0; q <= 64; q++) {
+    if (q > nr_groups)
+        break;
+    if (q != home && scx_bpf_dsq_move_to_local(q))
+        return;
+}
 ```
-                 ┌──────────────────────────────────────────────┐
-                 │                ACE Agent (agent/)            │
- 观测 JSONL 1Hz  │  observer ──► router(规则+滞回+驻留) ──► loop │
- /var/lib/ace/   │      ▲                  │                    │
- observations    │      │                  ▼                    │
-                 │  decisions.jsonl   SchedulerBackend          │
-                 └───────────────────────┬──────────────────────┘
-                                         │ apply/status/unload
-                                 policy_service (kernel/policy_service)
-                                         │
-                                 /sys/kernel/sched_ext
-                       scx_simple / scx_rusty / scx_lavd / scx_ace
-```
 
-- **观测层**：`kernel/observer` 通过 eBPF 采集 `sched_switch`/`sched_wakeup`、runnable latency 分位、PSI、cgroup 用量，聚合成 1 秒窗口特征向量；`agent/observer.py` 按 `docs/interface.md` schema 读取 JSONL 观测。
-- **决策层**：`agent/router.py` 以规则状态机 + 阈值滞回 + 最小驻留 2.5 s 将负载分四类；内置可选的上下文 bandit（`router.learning.enabled`，默认关闭，UCB + 经验回放；`reward_mode=binary|graded`，默认二值奖励保证可复现），策略选择受 backend `/policies` 白名单约束。LLM 只做离线参数搜索与日志解释，不进在线决策链；`agent/verification.py` 负责切换后验效与回滚。
-- **执行层**：`agent/backend.py` 定义 `SchedulerBackend` 抽象，提供 `MockBackend`（离线单测/演示）与 `HttpBackend`；`kernel/policy_service/` 提供真实策略服务，负责 sched_ext 调度器的 apply/status/unload、切换失败回滚与 watchdog 状态监测；`kernel/scx_ace/` 提供自研调度器。另有 `act.cgroup` 工具，可向 profile 白名单内的已有 cgroup 写 `cpu.weight` / `cpu.max`（默认关闭，不创建 cgroup、不迁移进程）。
-- **评测闭环**：`eval/` 提供 `run_all.sh`、三基线执行、每轮摘要与图表生成，并与 `agent` 的 decisions / agent-summary 对接，形成可复现的数据质量门禁。
-- **降级模式**：内核无 sched_ext（`E_NOT_SUPPORTED`）或 watchdog 触发 `fallback=true` 时，自动停止 scx 切换、标记 `degraded` 并记录原因；可按 profile 选择写入已有 cgroup 的 `cpu.weight` / `cpu.max`（默认关闭，Agent 不创建或迁移 cgroup）。
+代码出处为 [scx_ace.bpf.c](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/blob/ff15188/kernel/scx_ace/scx_ace.bpf.c)。早期 L2 联调使用 Simple 和 Rusty。自研策略需显式启用，不能用这两种专家的结果代替 scx_ace 的验收。
 
-## 快速开始（L1，无需 sched_ext）
+### 4.3 与同类方案的比较
 
-```bash
-# 纯本地演示，只需 Python 3.11+ 与 PyYAML
-python3 -m agent.cli run --profile config/profiles/l1.yaml --steps 30 --interval 0.1
+| 比较对象 | 主要决策 | ACE 与其关系 | 如何验证差异 |
+|---|---|---|---|
+| Linux 默认 EEVDF | 选择可运行任务 | 作为未加载 SCX 的对照 | 同内核、相同绑定与负载 |
+| 上游 scx_simple | 按配置在队列中分发任务 | 可选执行策略 | 固定 Simple 单独诊断 |
+| 上游 scx_rusty | 调度域内分发及域间负载调整 | 作为固定专家基线 | 对齐每核利用率、域统计与业务窗口 |
+| ACE | 决定何时选择、替换或恢复专家策略 | 团队实现观测、路由、受控切换及诊断，另提供 scx_ace | 同时对比原生调度和固定专家，报告策略切换成本 |
 
-# 跑契约与路由测试
-python3 -m unittest discover -s tests -v
+若自适应组只优于原生调度，却没有超过固定专家，则仍需检查收益是否主要来自专家本身。若切换开销抵消了收益，应报告负载持续时间、切换次数和回退次数，说明适用边界。
 
-# 运行中热加载路由/验效参数（SIGHUP，不重启进程、不丢驻留状态）
-python3 -m agent.cli run --profile config/profiles/l1.yaml --steps 60 --interval 0.1 &
-kill -HUP <pid>
+### 4.4 卸载后如何确认恢复
 
-# 查看 Tool 契约 / 运行 YAML 技能
+内核回到 disabled 只能说明调度器已停用。还要检查 ops 为空、服务回收了自有子进程、没有残留业务。普通卸载保留已观察到的 fallback，下一次成功加载才清除，避免丢失异常记录。
+
+R5 首轮的 LAVD 子进程退出后仍为僵尸。R2 让同一服务连续六次回收成功，但六次均使用 SIGKILL。进一步检查发现，2 秒总预算只给正常退出约 1 秒。R3.1 调整等待分配后，团队收到六轮均未强杀的复测记录。两轮数据分别保留，第 7 节列出版本。
+
+<a id="results"></a>
+
+## 5 正式性能实验
+
+主实验在 openEuler 24.03-LTS-SP3 裸机、Linux 6.12.119 和 scx v1.0.10 上进行。默认调度 A、固定 Rusty B 和自适应组共用机器与绑定方案。原生 6.6 的基线 C 用于默认调度兼容对照，单列附录。Docker 和虚拟机结果用于调试与复现。
+
+![图 7a　裸机拓扑与诊断允许集合](docs/figures/ace/fig-07.svg)
+
+**图 7a　裸机拓扑与诊断允许集合**
+同一框内的一对 P 核逻辑 CPU 共享物理核。浅黄色框为早期诊断计划从客户端允许集合中排除的 CPU 10、11。拓扑取自本机记录，不能直接套用到另一台机器。
+
+| 工作负载 | 主指标 | 必须保留的对照条件 |
+|---|---|---|
+| nginx 与 wrk2 | p50、p99、p999、非 2xx 占比、socket 超时数 | 请求速率、预热、校准窗口、服务端与客户端亲和性 |
+| 并行编译 | clean 至完成的墙钟时间 | 文件树、jobs、cpuset、整机利用率 |
+| Redis 与 sysbench | GET 请求数每秒、p50 | SET 与 GET 各自持续时间、实际重叠窗口、线程位置 |
+
+### 5.1 三组对照与主要结果
+
+正式批次 f6e5b53 中，默认调度、固定 Rusty、自适应规则路由各覆盖三项业务，每项重复五次。下表列组中位数，最后一列为自适应相对默认组的变化。吞吐越高越好，其余指标越低越好。
+
+| 指标 | 默认 | 固定 Rusty | 自适应 | 自适应相对默认 |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP p99（μs） | 1779.4 | 1809.8 | 1807.8 | +1.60% |
+| 编译耗时（s） | 9.029 | 9.044 | 9.042 | +0.14% |
+| mixed 吞吐（eps，取整） | 109397 | 105042 | 104833 | −4.17% |
+| mixed Redis p50（μs） | 239 | 247 | 247 | +3.35% |
+
+本批次 HTTP 和 mixed 各五轮均选择 Simple，编译五轮均选择 Rusty。学习、切换后劣化验证及显式 cgroup 操作关闭。固定 Rusty 的 mixed 吞吐也下降了 3.98%，仅凭自动选策无法解释全部差异。三组按固定顺序分块运行，时间漂移仍可能影响结果。完整矩阵保留积压记录跳过、时间戳覆盖等告警，详见[中位数、四分位距与告警](docs/experiments/formal-f6e5b53/comparison.md)。
+
+![图 7b　正式矩阵相对默认调度的差异](docs/figures/ace/fig-07b.svg)
+
+**图 7b　固定 Rusty 与自适应策略相对默认组的变化。** 条形向右表示数值上升，向左表示下降。吞吐量越高越好，延迟与耗时越低越好。
+
+固定 Rusty 的 HTTP p50 从 819 μs 降到 796 μs，同一组 p99 却从 1779.4 μs 升到 1809.8 μs。这个差异促使团队在后续扫描中同时记录典型请求和尾部请求。正式组 Redis 服务端使用 CPU 0–7，客户端使用 8–15，sysbench 使用 0–15。
+
+### 5.2 早期 V6 联调与测量校准
+
+**HTTP 计数核查。** 诊断中共完成 149,992 个请求，直方图计入 124,904 个。差额 25,088 除以每秒 2,500 个请求约为 10.04 秒。团队在评测方法文档中记录了 wrk2 校准阶段重置延迟直方图、累计完成数继续保留的行为。尾延迟描述校准后的样本，错误率和超时检查仍覆盖完整测量期。
+
+据团队 V6 联调汇总，23 项功能检查全部通过。八轮 Agent 运行共消费 301 个分类窗口，按当时冻结规则回放一致。回放一致说明实现符合规则，无法由此计算分类准确率。V6 使用规则路由，未开启学习和性能回归验证。
+
+策略请求明细中有 8 次初始加载 Simple，记录耗时均为 101 ms。另有 6 次转向 Rusty，分别耗时 365、470、478、484、487、522 ms，中位数为 481 ms。该值来自用户态请求记录，不能解释为内核上下文切换延迟。闭环编译在预热期完成切换，计时段 60 个采样点均显示 Rusty。现场原始退出码及退出后人工读回缺少照片，应注明留证限制。
+
+![图 8　六次切换至 Rusty 的请求耗时](docs/figures/ace/fig-08.svg)
+
+**图 8　六次切换至 Rusty 的请求耗时**
+按运行记录原序排列。6 次切换中位数为 481 ms。另有 8 次初始加载 Simple，均记录为 101 ms，未混入切换样本。
+
+| V6 单次联调观测 | 默认调度 | 固定 Rusty | 自适应 |
+|---|---:|---:|---:|
+| HTTP 完成请求数 | 149,990 | 149,989 | 149,992 |
+| 编译耗时（秒） | 9.036 | 9.047 | 9.060 |
+| Redis GET（请求/秒，取整） | 110,571 | 88,191 | 87,040 |
+| Redis GET p50（微秒） | 231 | 399 | 399 |
+
+V6 每格仅一次，只用于联调。以下 Redis 诊断与正式矩阵、V6 分开统计。
+
+<a id="failure"></a>
+
+## 6 工程案例 · 追踪 Redis 降速与内核回退
+
+### 6.1 先核对实验是否配对
+
+A 包使用提交 6ce04f7，B 包使用 d3ff629。两轮的 harness 都以 0 退出，未报告执行错误，但启动标识不同。下表只描述这两次运行，不能用来估计自适应组收益。
+
+| 指标 | 默认调度 A | 固定 Rusty B |
+|---|---:|---:|
+| GET 请求每秒 | 110,192.84 | 87,673.16 |
+| SET 请求每秒 | 110,619.47 | 89,174.25 |
+| GET p50 | 239 µs | 407 µs |
+| Redis 主线程运行时间占单核比例 | 61.39% | 28.41% |
+| 采样窗口首末迁移计数差 | 536 | 2 |
+
+### 6.2 从总量回到时间线
+
+B 轮 GET 和 SET 吞吐分别低 20.44% 和 19.39%。要判断是否因线程移动而降速，需要先找到变化发生的时段。以客户端启动为零点，对相邻两次主线程 CPU ticks 作差，再除以时钟频率与采样间隔。
+
+![图 9　SET 启动初期的 Redis 主线程运行占比](docs/figures/ace/fig-09.svg)
+
+**图 9　SET 启动初期的 Redis 主线程运行占比**
+每个点为相邻 CPU 采样间隔的平均运行占比，标在区间末端。两轮时间轴分别从各自客户端启动时刻算起。
+
+在 B 轮，约 1.37 秒结束的区间占比为 65.49%，随后两个区间降至 31.75% 和 25.80%。同期最近运行核保持为 11，迁移计数为 218，频率约 2.2 GHz。SET 进度输出也从每秒约 11 万次降到约 8.6 万次。由于进度行没有独立时间戳，能定位的是约 1.4 至 1.9 秒的主线程变化，不能对吞吐拐点作毫秒级断言。
+
+### 6.3 哪些解释能被现有证据支持
+
+B 轮 45 个采样点的最近运行核都是 CPU 11，但线程允许使用 0–15，累计迁移仍增加了两次。严格地说，采样显示落核集中，无法证明线程被锁定到 CPU 11。28.41% 是主线程的运行份额，余下时间可能在排队、休眠或等待请求。
+
+Rusty 日志只显示一个调度域，因而优先检查域内放置。CPU 10 和 11 是同一物理核的两个逻辑线程，核对竞争时必须同时观察它们。
+
+| 待验证解释 | 下一轮查什么 | 什么现象会削弱解释 |
+|---|---|---|
+| CPU 11 有局部竞争 | 核忙碌度、Redis 等待增量、客户端与 sysbench 的同时落核 | CPU 11 仍有较长空闲且可运行等待很少 |
+| 放置集中导致负载不均 | 其他允许核是否闲置、B 轮是否重复出现、Rusty 调度统计 | 同样现象在默认调度下也稳定出现 |
+| 客户端供给或阻塞变化 | 客户端运行份额、SET/GET 边界、实际请求速率 | 客户端稳定供给且服务端持续排队 |
+
+据此，团队设计了在同一启动、同一提交下按 A→B→B→A 交替执行的诊断。旁路工具只跟踪 redis-server、redis-benchmark 和 sysbench 三类进程。若 sched_schedstats 为 0，等待字段按不可用处理。结束后等待监控进程退出，再核查调度器残留。诊断轮与正式样本分开保存。
+
+### 6.4 同次启动复测发现内核线程饥饿
+
+团队随后在同一启动、同一提交 9b9cf5f 下尝试按 A→B→B→A 执行。第一轮 A 完成。第二轮 B 在 mixed 阶段被内核 watchdog 停用，评测脚本返回 3，批次返回 1。后两轮未执行。B 的 GET 跨越策略停用时刻，整轮排除，不作固定 Rusty 的吞吐样本。
+
+客户端启动后，25 个采样点显示 Redis 服务端与客户端最近均在 CPU 11 运行。剔除跨越启动边界的首个区间，其余 24 个区间 CPU 11 忙碌度均为 100%，同物理核的 CPU 10 为 0%。内核转储显示两个仅允许在 CPU 11 上运行的工作线程分别等待了 12.783 秒与 11.864 秒。监控中的 sched_schedstats 为 0，因此不采用 wait_ms 判断排队。
+
+![图 10　故障前的逻辑 CPU 忙碌度](docs/figures/ace/fig-10.svg)
+
+**图 10　故障前的逻辑 CPU 忙碌度**
+取客户端启动后的 24 个完整采样间隔，对各核 busy_pct 作算术平均。数值按百分比显示并四舍五入到一位小数。图中为整颗逻辑 CPU 的忙碌度，与图 9 的主线程份额不同。
+
+![图 11　从负载启动到 watchdog 停用](docs/figures/ace/fig-11.svg)
+
+**图 11　从负载启动到 watchdog 停用**
+时间相对 redis-benchmark 启动，图示按事件排列，横向距离不代表时长。12.783 秒是内核报告的等待时长，不能当成触发时刻。
+
+这一轮证实了局部饱和与内核线程饥饿同时出现。尚不能证明特定调度分支导致饥饿，也不能倒推第 6.1 节独立诊断的根因。恢复后的环境记录与运行前一致。
+
+### 6.5 对照实验如何改变部署选择
+
+团队先将 Redis 服务端与客户端分开，再验证是否值得将 sysbench 单独限制在 8–15。共享和隔离各先运行三次，共六对。隔离组 GET、SET 吞吐的组中位数分别低 6.84% 和 7.27%，仅一对胜出。此前单轮看到的 10.9% 增益未能复现。
+
+两侧都出现过低吞吐轮次，且低值在时间上聚集。现有证据支持保留共享配置，尚不能把全部波动归因于隔离本身。正式矩阵中混合业务每轮只决策一次，固定 Rusty 也有吞吐下降，因此频繁切换无法解释该批差异。
+
+<a id="more"></a>
+
+## 7 裸机功能验收与 HTTP 时间片扫描
+
+### 7.1 按批次核对功能
+
+B1、B3 和 cgroup 采用 294f052。下列补充诊断均为 formal=false，独立于正式矩阵。
+
+| 验收项 | 结果 | 验证边界 |
+| --- | --- | --- |
+| Observer 与网络 | 目标 cgroup 连续匹配 5 窗，独立网络命名空间 DSCP 读回 52/4，正常卸载 | [观测与网络记录](docs/experiments/l2-bare-r5-r2-20261224/README.md)，仅验证标记与清理 |
+| 策略服务 B1 | 真实后端契约 8/8，Simple 加载 101 ms，切换 Rusty 264 ms | 294f052，单次控制操作耗时 |
+| Agent B3 | L2 与 L3-D7 各 70/70 窗，各应用一次，失败为零，无降级 | L2 从预载 Simple 回到默认，L3-D7 从默认转至 Simple |
+| cgroup | 权重 100→200，cpu.max 写入 20000 100000，越权路径被拒，原值恢复 | 临时启用，默认关闭 |
+| B4 | 构建及功能验收 PASS/complete | 实测版本 f4d1a6c，不能据此认定其他版本已通过 |
+
+![图 12　策略回收与异常恢复](docs/figures/ace/fig-12.svg)
+
+**图 12　策略回收的三次验证。** R2 与 R3.1 各运行六轮。R2 记录见[原始验收说明](docs/experiments/l2-bare-r5-r2-20261224/README.md)，R3.1 为 373444b 后续现场复测。
+
+在 294f052 的 cgroup 测试中，团队临时启用资源控制，写入授权 scope，再尝试修改未授权的 system.slice。被拒绝后原值不变，测试结束恢复配置。网络实验在独立命名空间验证了 [tc/eBPF 标记](kernel/ace_net/)，未测端到端网络加速，也不宣称实现安全策略。
+
+### 7.2 从编译通过到内核接受
+
+B4 的首次加载失败发生在 ace_dispatch。源码已有 CPU 范围判断，但 Clang 17.0.6 生成的寻址指令未让内核校验器确认上界。修复版先将越界编号回退到队列 0，再显式约束用于寻址的索引。对 1024 个 4 字节元素，最大起始偏移为 4092 字节。团队同时检查入队、分发与 tick 路径，并在 6.12.119 上验证切换和恢复。
+
+![图 13　B4 构建与验收路径](docs/figures/ace/fig-13.svg)
+
+**图 13　从离线构建到真实加载。** [B4 修复与 Route B 实验记录](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/blob/6c2781ddd5ecf68c0a0beaaea17058695cae3145/docs/experiments/ace-b4-route-b/README.md) 属于 [PR #68](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/pull/68) 对应版本。复现时须按该批次选择代码，不能用 294f052 的同名文件替代。
+
+### 7.3 时间片对典型延迟和尾延迟的影响
+
+批次 rc2-kzlt3apb，B4 构建 f4d1a6c，扫描程序 fe0b305。默认调度与 scx_ace 每档交替运行 AB、BA 各三对，共 30 对、60 次测量。客户端与私有 nginx 使用 CPU 0–15，wrk2 采用 8 线程、64 连接、2500 RPS，预热 10 秒后测量 60 秒。下表先逐对计算（候选延迟 ÷ 默认延迟 − 1）× 100%，再取中位数。
+
+| 时间片 | p50 中位差 | p50 降低 | p99 中位差 | p99 降低 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 ms | −2.37% | 6/6 | +1.03% | 0/6 |
+| 2 ms | −0.71% | 4/6 | +0.21% | 3/6 |
+| 4 ms | −1.50% | 5/6 | +0.14% | 3/6 |
+| 8 ms | −0.72% | 3/6 | +1.25% | 2/6 |
+| 16 ms | −0.36% | 4/6 | +1.15% | 0/6 |
+
+1 ms 档的六对 p50 全部降低，六对 p99 却均未降低。五档合计 p50 有 22 对降低，p99 仅 8 对降低。团队保留 4 ms 默认值。现有结果不足以宣称尾延迟改善或统计等效。E3 离线复核区分了 1 条 nginx 与 30 条调度器启动事件，处理了原校验脚本的误计数，保留原始测量。
+
+![图 14　五档时间片的配对延迟差](docs/figures/ace/fig-14.svg)
+
+**图 14　同一组请求的两个分位数。** 零线左侧表示延迟降低。4 ms 档的 p99 中位差最接近零，仍有三对未改善。
+
+![图 15　各档时间片胜出配对数](docs/figures/ace/fig-15.svg)
+
+**图 15　逐对比较。** 每一行每个指标各有六对，实心圆数量表示候选延迟更低的次数。圆点按计数排列，不表示试验顺序。
+
+### 7.4 原生内核兼容性
+
+[原生 6.6 裸机附录](docs/experiments/baseline-c-20261222/README.md) 记录三项业务各五次默认调度测量，共 15 份样本。该批未运行 Agent。
+
+另一次 B5 测试在 VirtualBox 中使用 openEuler SP3 安装介质的原生内核和临时 initramfs。修复版 c2e562d 对 Simple、Rusty、LAVD 请求返回 E_NOT_SUPPORTED。回放五窗时一次申请被拒，随后三个窗口保持降级，服务退出码为 0。这验证了能力缺失时的处置逻辑，未覆盖完整安装环境的实时采集。
+
+<a id="run"></a>
+
+## 8 快速运行与复现
+
+### 8.1 无需加载内核调度器的演示
+
+在仓库根目录使用 Python 3.11 和 PyYAML。先确认 [L1 配置](config/profiles/l1.yaml) 的 backend.kind 为 mock。以下命令展示工具注册与模拟决策流程，无需加载真实调度器。
+
+~~~bash
 python3 -m agent.cli tools list
-python3 -m agent.cli skill run handle_latency_spike --profile config/profiles/l1.yaml
-python3 -m agent.cli skill run apply_cgroup_weight --profile config/profiles/l1.yaml \
-  --input path=ace.slice --input cpu_weight=200   # 需先启用 resource_control
+python3 -m agent.cli run --profile config/profiles/l1.yaml --steps 30 --interval 0.1
+~~~
 
-# Docker（openEuler 24.03 用户态，共享宿主 6.12.119 内核）
-docker build -f docker/Dockerfile -t ace-agent:dev .
-docker/run-dev.sh run --profile /ace/config/profiles/l1.yaml --steps 30 --interval 0.1
+观察工具清单和决策输出。模拟结果只用于检查流程。核对实测数据可直接打开 [正式实验归档](docs/experiments/formal-f6e5b53/README.md)，按 comparison.md、samples.csv、原始记录的顺序追溯每项指标。
 
-# 评测骨架（仅验证流程与数据格式，measured=false，不可作为性能结论）
-bash eval/run_all.sh --profile l1 --baseline a --reps 1
-```
+运行结束查看 windows、applied、failed 和 degraded。更多工具入口见 [Tool 与 Skill 文档](docs/tools.md)。
 
-## 项目状态
+### 8.2 实测环境与版本选择
 
-Agent L1 闭环、`policy_service`、`eval/` harness（基线 A/B/C 状态检查、adaptive 生命周期、
-每轮摘要与 `validate` 门禁）已合入；V6 裸机联调 23/23 PASS、Windows 匹配归档复核返回 0，
-但联调结果仅作 integration-only，不计入正式性能样本。Redis GET 波动、HTTP 直方图校准、
-L2-bare 正式矩阵与报告/视频仍在推进。接口与联调节奏见 `docs/interface.md`。
+实测平台为 openEuler 24.03 LTS-SP3 x86_64、Intel Core i9-14900HX、Linux 6.12.119、cgroup v2、SCX v1.0.10。主机在线 CPU 为 0–31。正式 mixed 中 Redis 服务端使用 0–7，客户端使用 8–15，sysbench 使用 0–15。原生 6.6 降级路径与真实 sched_ext 实验分开记录。
 
-## 项目里程碑
+复现实测需使用对应批次的配置、内核能力、工具链与调度器二进制，并核对摘要。按[评测环境复现说明](docs/评测环境复现说明.md)准备专用测试环境。预检、切换或恢复失败时停止下一组，保存服务日志、内核日志和前后快照。恢复时核对调度状态、残留进程、资源配置及原服务。
 
-| 日期 | 里程碑 |
-| --- | --- |
-| 11/30–12/3 | Agent L1 闭环（已完成）；契约 v0.1 发 A；A 交 policy_service mock |
-| 12/4–12/10 | 真实热切换 + eBPF 观测 + harness v0.1；openEuler L2 冒烟 |
-| 12/11–12/18 | 自研 scx_ace、学习路由、cgroup/tc 扩展；第一轮完整性能数据 |
-| 12/19–12/24 | 复测补数据、run_all.sh + 镜像固化、文档主体、第一版演示视频 |
-| 12/25–12/26 | 术语与注释清理、视频成片、提交 |
-| 12/27 | 提交截止 |
+| 目标 | 入口 | 复核方法 |
+| --- | --- | --- |
+| 正式性能结果 | [正式归档](docs/experiments/formal-f6e5b53/README.md) | 对照 SHA256SUMS、45 行样本和九组汇总，保留告警 |
+| 内核行为 | [策略服务](kernel/policy_service/) · [调度器](kernel/scx_ace/) | 对照进程、状态、注册名与时间戳 |
+| 评测流程 | [执行入口](eval/run_all.sh) · [汇总工具](eval/compare_results.py) | 检查版本与配置，区分模拟和实测 |
+| 工程开发 | [开发指南](docs/development.md) · [实验方法](docs/methodology.md) | 按环境选择容器、虚拟机或裸机 |
 
-## 仓库结构
+<a id="team"></a>
 
-```
-ace/
-├── agent/            # 决策闭环、Tool/Skill、backend 抽象、CLI
-├── kernel/           # eBPF 观测、自研 scx_ace、policy_service/loader
-├── eval/             # 评测 harness、run_all.sh、图表脚本
-├── docker/           # Dockerfile、run-dev.sh、env-check.sh
-├── config/profiles/  # l1.yaml、l2.yaml、l2-degraded.yaml、l3.yaml、l3-d7.yaml（同一套代码只换 profile）
-├── config/skills/    # YAML 技能编排（handle_latency_spike 等）
-├── docs/             # interface.md、methodology.md、kernel-decision.md、tools.md
-├── results/          # 只放 JSON 与图表，不放二进制
-└── tests/            # 契约测试 + 路由/回放测试
-```
-
-## 基线定义（性能项 25 分）
-
-- **基线 A**：`L2-bare` openEuler 24.03-SP3 + 6.12.119，sched_ext 不加载（原生 EEVDF）——主对照。
-- **基线 B**：同一台 `L2-bare` 固定单个专家策略（默认 `scx_rusty`；其他策略须先扩展 D7
-  allowlist 并通过真机验收）全程不切——检验自适应收益是否只来自单策略。
-- **基线 C**：`L2-stock` openEuler 原生 6.6 EEVDF（若在 6.6 虚机执行须标注“VM 兼容对照”）
-  ——兼容性对照，结果标记 `appendix=true`，不与 L2-bare 主数据合并。
-
-连续型 workload 60 s 稳态 + 10 s 预热（延迟/混合），吞吐编译按批次自然完成计时；
-每组 5 次取中位数与 IQR，固定 `performance` governor、关闭 turbo、按现场拓扑绑 P 核。
-详见 `docs/methodology.md`。
-
-## 分工
+## 9 团队分工与技术来源
 
 | 角色 | 职责 | 目录 |
 | --- | --- | --- |
@@ -128,4 +390,13 @@ ace/
 | B（Agent 框架） | 决策闭环、Tool/Skill schema、路由/滞回/回滚、决策日志与回放、eval harness/validate、验收审计 | `agent/`、`tests/`、`eval/` 校验部分 |
 | C（评测执行） | L2-bare 环境、三基线对照、正式采集、报告与视频 | `eval/` 执行与数据、`docs/` 报告 |
 
-接口与联调节奏见 `docs/interface.md`。
+团队角色 A、B、C 与性能实验中的基线代号相互独立。ACE 基于 Linux sched_ext、libbpf 和上游 scx 调度器，团队实现观测、规则路由、策略服务、参数化 scx_ace、资源控制工具与评测流程。OpenAI Codex 辅助生命周期检查、诊断脚本编写、数据整理和文档绘图。实际测量来自团队实验记录。
+
+### 技术资料与证据来源
+
+- [ACE 项目仓库](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler)及[实验方法](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/blob/main/docs/methodology.md)
+- [Linux 6.12 sched_ext 文档](https://docs.kernel.org/6.12/scheduler/sched-ext.html)
+- [scx v1.0.10 调度器源码](https://github.com/sched-ext/scx/tree/v1.0.10/scheds)
+- 团队内部诊断归档 diagnostic-A-u8s43etq、diagnostic-B-ejniy4ua。图 9 使用两包的 CPU 采样与客户端起始时间。
+- [L2 配置](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/blob/9b9cf5f/config/profiles/l2.yaml)与[路由实现](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/blob/9b9cf5f/agent/router.py)用于图 3。图 8 来自 V6 的 14 次实际策略请求明细。
+- 同次启动的 diagnostic-ABBA-q__tbbah.zip 用于图 7、10、11，原始文件包括 cpu.jsonl、window.jsonl、调度器日志和客户端输出时间戳。完成情况参照 [Issue #40](https://github.com/fengegses/ACE-Adaptive-Resource-Management-Agent-for-openEuler/issues/40)。
