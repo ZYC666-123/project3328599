@@ -42,7 +42,7 @@ docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' ace-agent:dev
 | 用途 | 依赖及检查 |
 | --- | --- |
 | 基础镜像 | [openEuler SP3](https://hub.docker.com/r/openeuler/openeuler)，Dockerfile 固定镜像索引摘要。RPM 随源更新，离线复验以成品镜像 ID 为准 |
-| L1 运行 | python3 ≥ 3.11、python3-pyyaml ≥ 6.0。SP3 发布源提供 3.11.6 与 6.0.1，实际版本由 smoke.py 输出 |
+| L1 运行 | python3 ≥ 3.11、python3-pyyaml ≥ 6.0。默认构建只启用 SP3 的 OS 源。镜像内实测版本为 3.11.6 与 6.0.1，实际版本由 smoke.py 输出 |
 | 测试 | 本检查使用标准库与 PyYAML。项目元数据另列 pytest，镜像直接从源码启动，不执行 pip install .，不需要 pytest 或 wrk2 |
 | 可选编译 | gcc、make、git、clang、llvm、bpftool、dwarves、libbpf-devel、elfutils-libelf-devel、zlib-devel、pkgconf、iproute。使用 SP3 的 iproute 提供 tc |
 | 真实切换 | 宿主提供 sched_ext、BTF、cgroup v2、Observer、策略服务和匹配的 SCX v1.0.10 二进制。镜像不分发这些宿主服务和调度器 |
